@@ -1,3 +1,24 @@
+## [1.18.1](https://github.com/adobe/da-admin/compare/v1.18.0...v1.18.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* exact page grants also cover the page's dot asset folder ([#338](https://github.com/adobe/da-admin/issues/338)) ([2e64b29](https://github.com/adobe/da-admin/commit/2e64b2978f3696de76709b93c4482806a2034e39))
+
+# [1.18.0](https://github.com/adobe/da-admin/compare/v1.17.0...v1.18.0) (2026-11-25)
+
+
+### Features
+
+* resolve site backends through shared KV ([#349](https://github.com/adobe/da-admin/issues/349)) ([a685e2e](https://github.com/adobe/da-admin/commit/a685e2e81a234867d935c2b5fc924d4fb4550bbe))
+
+# [1.17.0](https://github.com/adobe/da-admin/compare/v1.16.5...v1.17.0) (2026-11-24)
+
+
+### Features
+
+* bridge legacy reads and saves for migrated sites ([#344](https://github.com/adobe/da-admin/issues/344)) ([c96cb13](https://github.com/adobe/da-admin/commit/c96cb1324ffd1532f5a65747b0a31bba0e771f8f))
+
 ## [1.16.5](https://github.com/adobe/da-admin/compare/v1.16.4...v1.16.5) (2026-11-19)
 
 

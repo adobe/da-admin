@@ -22,7 +22,7 @@
 export const DEFAULT_AEM_API = 'https://api.aem.live';
 export const HLX6_GONE = {
   status: 410,
-  body: JSON.stringify({ error: 'This site is served by Helix 6. Use https://api.aem.live instead.' }),
+  body: JSON.stringify({ error: 'Use https://api.aem.live instead.' }),
 };
 
 const SUCCESS = [200, 201, 204, 206];
@@ -38,11 +38,6 @@ function retryDelay(value, attempt) {
     if (Number.isFinite(date)) return Math.max(backoff, date - Date.now());
   }
   return backoff;
-}
-
-function log(...args) {
-  // eslint-disable-next-line no-console
-  console.log('[hlx6]', ...args);
 }
 
 function parseOrgSite(str) {
@@ -97,40 +92,43 @@ export function parseDualWrites(value) {
 }
 
 let dualWriteCache = { key: undefined, map: new Map() };
-let migratedCache = { key: undefined, sites: new Set() };
 
 function getDualWrites(env) {
   const value = env?.HLX6_DUAL_WRITES;
   const key = JSON.stringify(value) ?? '';
   if (dualWriteCache.key !== key) {
     dualWriteCache = { key, map: parseDualWrites(value) };
-    const type = Array.isArray(value) ? 'array' : typeof value;
-    log(`HLX6_DUAL_WRITES (${type}): ${JSON.stringify(value)}`);
-    const sites = [...dualWriteCache.map.entries()]
-      .map(([from, to]) => `${from} -> ${to.org}/${to.site}`);
-    log(`${sites.length} site(s) in migration${sites.length ? `: ${sites.join(', ')}` : ''}`);
-    log(`AEM_API: ${env?.AEM_API || `${DEFAULT_AEM_API} (default)`}`);
   }
   return dualWriteCache.map;
 }
 
-function getMigratedSites(env) {
-  const value = env?.HLX6_MIGRATED_SITES;
-  const key = JSON.stringify(value) ?? '';
-  if (migratedCache.key !== key) {
-    const sites = new Set();
-    for (const entry of toList(value, 'HLX6_MIGRATED_SITES')) {
-      const parsed = typeof entry === 'string' && !entry.includes('->') && parseOrgSite(entry);
-      if (parsed) {
-        sites.add(`${parsed.org}/${parsed.site}`);
-      } else {
-        console.error(`[hlx6] Ignoring invalid HLX6_MIGRATED_SITES entry: ${entry}`);
-      }
-    }
-    migratedCache = { key, sites };
-    log(`HLX6_MIGRATED_SITES: ${JSON.stringify([...sites])}`);
+function parseBackend(value, key) {
+  if (value === null) return undefined;
+  const backend = value.trim().toLowerCase();
+  if (backend === 'hlx6' || backend === 'da') return backend;
+  throw new Error(`Invalid site backend for ${key}`);
+}
+
+async function detectHlx6Site(namespace, key, hlxAdmin) {
+  const cached = parseBackend(await namespace.get(key), key);
+  if (cached !== undefined) return cached === 'hlx6';
+  const base = (hlxAdmin || 'https://admin.hlx.page').replace(/\/+$/, '');
+  const path = key.split('/').map(encodeURIComponent).join('/');
+  const resp = await fetch(`${base}/ping/${path}`, {
+    method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(3000),
+  });
+  await resp.body?.cancel();
+  // Unregistered sites may be created later, so their DA result is short-lived.
+  if (!resp.ok && resp.status !== 404) {
+    throw new Error(`Site backend probe failed for ${key}: ${resp.status}`);
   }
-  return migratedCache.sites;
+  const migrated = resp.headers.has('x-api-upgrade-available');
+  try {
+    await namespace.put(key, migrated ? 'hlx6' : 'da', resp.status === 404 ? { expirationTtl: 300 } : undefined);
+  } catch (e) {
+    console.error('[hlx6] Failed to cache site backend', key, e.message);
+  }
+  return migrated;
 }
 
 /**
@@ -139,7 +137,6 @@ function getMigratedSites(env) {
  */
 export function initHlx6(env) {
   getDualWrites(env);
-  getMigratedSites(env);
 }
 
 /**
@@ -152,12 +149,55 @@ export function getHlx6Target(env, org, site) {
 }
 
 /**
- * Detects sites that must no longer use DA storage, except during dual write.
+ * Resolves the shared site registry, probing only missing entries and excluding dual writes.
+ * Request-scoped I/O is never shared between Worker requests.
+ * @returns {Promise<boolean>} Whether this site must use HLX6 instead of DA storage.
  */
-export function isHlx6Site(env, org, site) {
+export async function isHlx6Site(env, org, site) {
   if (!org || !site) return false;
-  return getMigratedSites(env).has(`${org.toLowerCase()}/${site.toLowerCase()}`)
-    && !getHlx6Target(env, org, site);
+  if (getHlx6Target(env, org, site)) return false;
+  const namespace = env.DA_SITE_BACKENDS;
+  if (!namespace) throw new Error('Missing DA_SITE_BACKENDS binding');
+  const key = `${org}/${site}`.toLowerCase();
+  return detectHlx6Site(namespace, key, env.HLX_ADMIN);
+}
+
+/**
+ * Caches the registry-only discovery gate for five minutes; never probes unknown sites.
+ * @returns {Promise<boolean>} Whether this org has a cached, non-dual-writing HLX6 site.
+ */
+export async function hasHlx6Sites(env, org) {
+  if (!org) return false;
+  const namespace = env.DA_SITE_BACKENDS;
+  if (!namespace) throw new Error('Missing DA_SITE_BACKENDS binding');
+  const cacheKey = `org:${org.toLowerCase()}`;
+  const cached = parseBackend(await namespace.get(cacheKey), cacheKey);
+  if (cached !== undefined) return cached === 'hlx6';
+  const prefix = `${org.toLowerCase()}/`;
+  let hasSites = false;
+  let cursor;
+  do {
+    // KV bulk reads accept at most 100 keys.
+    // eslint-disable-next-line no-await-in-loop
+    const page = await namespace.list({ prefix, limit: 100, cursor });
+    const keys = page.keys.map(({ name }) => name);
+    if (keys.length) {
+      // eslint-disable-next-line no-await-in-loop
+      const values = await namespace.get(keys);
+      if ([...values].some(([key, value]) => parseBackend(value, key) === 'hlx6'
+        && !getHlx6Target(env, org, key.slice(prefix.length)))) {
+        hasSites = true;
+        break;
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  try {
+    await namespace.put(cacheKey, hasSites ? 'hlx6' : 'da', { expirationTtl: 300 });
+  } catch (e) {
+    console.error('[hlx6] Failed to cache org discovery', cacheKey, e.message);
+  }
+  return hasSites;
 }
 
 /**
@@ -194,8 +234,6 @@ async function hlx6FetchAttempt(url, opts, audit, metadata, deadline, attempt) {
   const size = typeof opts.body === 'string'
     ? new TextEncoder().encode(opts.body).byteLength : opts.body?.byteLength;
   const type = opts.headers?.['content-type'];
-  const details = [type, size !== undefined ? `${size} bytes` : undefined].filter((d) => d);
-  log(`-> ${opts.method} ${url}${details.length ? ` (${details.join(', ')})` : ''}`);
   const start = Date.now();
   const request = {
     ...metadata,
@@ -288,11 +326,7 @@ async function hlx6FetchAttempt(url, opts, audit, metadata, deadline, attempt) {
     ...(alreadyAbsent ? { outcome: 'already_absent' } : {}),
   });
 
-  if (alreadyAbsent) {
-    log(`<- ${opts.method} ${url}: already absent (404) in ${duration}ms${detailsSuffix}`);
-  } else if (resp.ok) {
-    log(`<- ${opts.method} ${url}: ${resp.status} in ${duration}ms${detailsSuffix}`);
-  } else {
+  if (!alreadyAbsent && !resp.ok) {
     // eslint-disable-next-line no-console
     console.error(`[hlx6] <- ${opts.method} ${url} failed: ${resp.status} in ${duration}ms${detailsSuffix}`);
     const error = new Error(`hlx6 ${opts.method} ${url} returned ${resp.status}`);
@@ -353,7 +387,6 @@ function schedule(daCtx, label, fn, audit, deadline) {
   const background = typeof daCtx.waitUntil === 'function';
   const start = Date.now();
   audit('operation_started', { background });
-  log(`${label}: propagating${background ? ' (background)' : ' (no waitUntil, not awaited)'}`);
   const promise = (async () => {
     let timer;
     try {
@@ -367,7 +400,6 @@ function schedule(daCtx, label, fn, audit, deadline) {
       const result = await Promise.race([fn(), timeout]);
       const outcome = result === false ? 'failed' : 'succeeded';
       audit('operation_completed', { outcome, durationMs: Date.now() - start });
-      log(`${label}: ${outcome}`);
     } catch (e) {
       audit('operation_completed', {
         outcome: 'failed',
@@ -426,7 +458,6 @@ function checkSync(label, {
   const skip = (reason) => audit('operation_skipped', { reason });
   if (!SUCCESS.includes(resp?.status)) {
     skip('da_unsuccessful');
-    log(`${label}: skipped, DA status ${resp?.status}`);
     return undefined;
   }
   const headers = getAuthHeaders(req);
@@ -501,7 +532,6 @@ export function syncSourcePut({
   if (!sync) return undefined;
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -512,7 +542,6 @@ export function syncSourcePut({
     return sync.schedule(() => sync.fetch(sourceUrl(env, target, path, true), { method: 'POST' }));
   }
   sync.skip('missing_data');
-  log(`${label}: skipped, no data in request`);
   return undefined;
 }
 
@@ -532,12 +561,10 @@ export function syncSourceDelete({
   if (!sync) return undefined;
   if (details?.continuationToken) {
     sync.skip('continuation');
-    log(`${label}: skipped, continuation request (already propagated)`);
     return undefined;
   }
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -560,7 +587,6 @@ function sameTarget(a, b) {
 async function copyOnHlx6(env, daCtx, sync, src, dest) {
   const isFolder = !daCtx.isFile;
   if (sameTarget(src.target, dest.target)) {
-    log(`server side ${isFolder ? 'folder' : 'file'} copy ${src.path} -> ${dest.path} on ${fmtTarget(dest.target)}`);
     const url = sourceUrl(env, dest.target, dest.path, isFolder);
     url.searchParams.set('source', isFolder ? `${src.path}/` : src.path);
     url.searchParams.set('collision', 'overwrite');
@@ -588,7 +614,6 @@ async function copyOnHlx6(env, daCtx, sync, src, dest) {
     return false;
   }
   const key = `${daCtx.org}/${dest.site}${dest.path}`;
-  log(`cross-site file copy: re-uploading ${key} from DA to ${fmtTarget(dest.target)}`);
   const obj = await env.AEM_CONTENT.get(key);
   if (!obj) {
     sync.audit('propagation_failed', { reason: 'da_object_missing', key });
@@ -631,12 +656,10 @@ export function syncCopy({
   if (!sync) return undefined;
   if (details?.continuationToken) {
     sync.skip('continuation');
-    log(`${label}: skipped, continuation request (already propagated)`);
     return undefined;
   }
   if (!src.path || !dest.path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -658,12 +681,10 @@ export function syncMove({
   if (!sync) return undefined;
   if (details?.continuationToken || resp?.status === 206) {
     sync.skip('partial_move');
-    log(`${label}: skipped, partial DA move requires reconciliation`);
     return undefined;
   }
   if (!src.path || !dest.path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -671,7 +692,8 @@ export function syncMove({
     if (dest.target) {
       const copied = await copyOnHlx6(env, daCtx, sync, src, dest);
       if (!copied) {
-        log(`${label}: copy failed, source not deleted on hlx6`);
+        // eslint-disable-next-line no-console
+        console.warn(`[hlx6] ${label}: copy failed, source not deleted on hlx6`);
         return false;
       }
     }
@@ -703,7 +725,6 @@ export function syncVersion({
   if (!sync) return undefined;
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
