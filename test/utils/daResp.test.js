@@ -37,6 +37,14 @@ describe('DA Resp', () => {
     assert(resp.headers.get('X-da-acltrace') === null);
   });
 
+  it('sets a restrictive CSP so Cloudflare keeps the ETag on HTML', () => {
+    const resp = daResp({
+      status: 200, body: '<main></main>', contentType: 'text/html', etag: '"abc"',
+    });
+    assert.strictEqual("default-src 'none'; frame-ancestors 'none'; sandbox", resp.headers.get('Content-Security-Policy'));
+    assert.strictEqual('"abc"', resp.headers.get('ETag'));
+  });
+
   it('test 404 acltrace', () => {
     const actionTrace = { trace: 'value' };
     const aclCtx = { actionSet: ['read'], pathLookup: new Map(), actionTrace };
