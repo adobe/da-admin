@@ -1,3 +1,10 @@
+## [1.18.2](https://github.com/adobe/da-admin/compare/v1.18.1...v1.18.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* send a CSP so Cloudflare keeps the ETag on HTML source reads ([#352](https://github.com/adobe/da-admin/issues/352)) ([244ba9b](https://github.com/adobe/da-admin/commit/244ba9b3fb0fb0b7017b4cea80422a86500c90d3))
+
 ## [1.18.1](https://github.com/adobe/da-admin/compare/v1.18.0...v1.18.1) (2026-11-27)
 
 
