@@ -121,6 +121,7 @@ describe('Version Route', () => {
   });
   it('get version source returns 304 only when read permission passes', async () => {
     const calls = [];
+    const checked = [];
     let allowed = true;
     const { getVersionSource } = await esmock('../../src/routes/version.js', {
       '../../src/storage/version/get.js': {
@@ -129,7 +130,12 @@ describe('Version Route', () => {
           return cond ? { status: 304, etag: '"e"' } : { status: 200, metadata: { path: 'p.html' } };
         },
       },
-      '../../src/utils/auth.js': { hasPermission: () => allowed },
+      '../../src/utils/auth.js': {
+        hasPermission: (c, path) => {
+          checked.push(path);
+          return allowed;
+        },
+      },
     });
     const daCtx = { key: 'a/b/c.html', conditionalHeaders: { ifNoneMatch: '"e"' } };
     const resp = await getVersionSource({ env: {}, daCtx, head: false });
@@ -137,9 +143,22 @@ describe('Version Route', () => {
     assert.strictEqual(resp.etag, '"e"');
     assert.strictEqual(calls[1].h, true);
     assert.strictEqual(calls[1].cond, null);
+    assert.deepStrictEqual(checked, ['p.html']);
     allowed = false;
     const denied = await getVersionSource({ env: {}, daCtx, head: false });
     assert.strictEqual(denied.status, 403);
+  });
+  it('get version source returns 403 on 304 when the fallback HEAD fails', async () => {
+    const { getVersionSource } = await esmock('../../src/routes/version.js', {
+      '../../src/storage/version/get.js': {
+        getObjectVersion: async (e, c, h, cond) => (
+          cond ? { status: 304, etag: '"e"' } : { status: 404 }),
+      },
+      '../../src/utils/auth.js': { hasPermission: (c, path) => !!path },
+    });
+    const daCtx = { key: 'a/b/c.html', conditionalHeaders: { ifNoneMatch: '"e"' } };
+    const resp = await getVersionSource({ env: {}, daCtx, head: false });
+    assert.strictEqual(resp.status, 403);
   });
   it('get version source returns 412 only when read permission passes', async () => {
     let allowed = true;
