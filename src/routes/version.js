@@ -27,7 +27,11 @@ export async function getVersionSource({ env, daCtx, head }) {
   // so we have to do the permission check when the object is returned from the metadata.
 
   const resp = await getObjectVersion(env, daCtx, head, daCtx.conditionalHeaders);
-  if (!hasPermission(daCtx, resp.metadata?.path, 'read')) return { status: 403 };
+  let path = resp.metadata?.path;
+  if (!path && [304, 412].includes(resp.status)) {
+    path = (await getObjectVersion(env, daCtx, true, null)).metadata?.path;
+  }
+  if (!hasPermission(daCtx, path, 'read')) return { status: 403 };
   return resp;
 }
 

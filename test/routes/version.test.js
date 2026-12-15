@@ -119,6 +119,42 @@ describe('Version Route', () => {
     assert.strictEqual('aaaa/bbbb.html', govCalled[1].c.key);
     assert(!govCalled[1].h);
   });
+  it('get version source returns 304 only when read permission passes', async () => {
+    const calls = [];
+    let allowed = true;
+    const { getVersionSource } = await esmock('../../src/routes/version.js', {
+      '../../src/storage/version/get.js': {
+        getObjectVersion: async (e, c, h, cond) => {
+          calls.push({ h, cond });
+          return cond ? { status: 304, etag: '"e"' } : { status: 200, metadata: { path: 'p.html' } };
+        },
+      },
+      '../../src/utils/auth.js': { hasPermission: () => allowed },
+    });
+    const daCtx = { key: 'a/b/c.html', conditionalHeaders: { ifNoneMatch: '"e"' } };
+    const resp = await getVersionSource({ env: {}, daCtx, head: false });
+    assert.strictEqual(resp.status, 304);
+    assert.strictEqual(resp.etag, '"e"');
+    assert.strictEqual(calls[1].h, true);
+    assert.strictEqual(calls[1].cond, null);
+    allowed = false;
+    const denied = await getVersionSource({ env: {}, daCtx, head: false });
+    assert.strictEqual(denied.status, 403);
+  });
+  it('get version source returns 412 only when read permission passes', async () => {
+    let allowed = true;
+    const { getVersionSource } = await esmock('../../src/routes/version.js', {
+      '../../src/storage/version/get.js': {
+        getObjectVersion: async (e, c, h, cond) => (
+          cond ? { status: 412, etag: '"e"' } : { status: 200, metadata: { path: 'p.html' } }),
+      },
+      '../../src/utils/auth.js': { hasPermission: () => allowed },
+    });
+    const daCtx = { key: 'a/b/c.html', conditionalHeaders: { ifMatch: '"x"' } };
+    assert.strictEqual((await getVersionSource({ env: {}, daCtx, head: false })).status, 412);
+    allowed = false;
+    assert.strictEqual((await getVersionSource({ env: {}, daCtx, head: false })).status, 403);
+  });
   it('post version propagates to hlx6 for migrated sites', async () => {
     const { postVersionSource } = await esmock('../../src/routes/version.js', {
       '../../src/storage/version/put.js': {
