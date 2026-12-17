@@ -1,3 +1,66 @@
+## [1.18.2](https://github.com/adobe/da-admin/compare/v1.18.1...v1.18.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* send a CSP so Cloudflare keeps the ETag on HTML source reads ([#352](https://github.com/adobe/da-admin/issues/352)) ([244ba9b](https://github.com/adobe/da-admin/commit/244ba9b3fb0fb0b7017b4cea80422a86500c90d3))
+
+## [1.18.1](https://github.com/adobe/da-admin/compare/v1.18.0...v1.18.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* exact page grants also cover the page's dot asset folder ([#338](https://github.com/adobe/da-admin/issues/338)) ([2e64b29](https://github.com/adobe/da-admin/commit/2e64b2978f3696de76709b93c4482806a2034e39))
+
+# [1.18.0](https://github.com/adobe/da-admin/compare/v1.17.0...v1.18.0) (2026-11-25)
+
+
+### Features
+
+* resolve site backends through shared KV ([#349](https://github.com/adobe/da-admin/issues/349)) ([a685e2e](https://github.com/adobe/da-admin/commit/a685e2e81a234867d935c2b5fc924d4fb4550bbe))
+
+# [1.17.0](https://github.com/adobe/da-admin/compare/v1.16.5...v1.17.0) (2026-11-24)
+
+
+### Features
+
+* bridge legacy reads and saves for migrated sites ([#344](https://github.com/adobe/da-admin/issues/344)) ([c96cb13](https://github.com/adobe/da-admin/commit/c96cb1324ffd1532f5a65747b0a31bba0e771f8f))
+
+## [1.16.5](https://github.com/adobe/da-admin/compare/v1.16.4...v1.16.5) (2026-11-19)
+
+
+### Bug Fixes
+
+* **hlx6:** block legacy access to migrated sites ([#343](https://github.com/adobe/da-admin/issues/343)) ([114009a](https://github.com/adobe/da-admin/commit/114009a969fe7a147a73fba49aad26610afd2833))
+
+## [1.16.4](https://github.com/adobe/da-admin/compare/v1.16.3...v1.16.4) (2026-11-10)
+
+
+### Bug Fixes
+
+* **hlx6:** enforce positive retry backoff ([#340](https://github.com/adobe/da-admin/issues/340)) ([ea6b7ad](https://github.com/adobe/da-admin/commit/ea6b7adce65fa64fda928a17b0db19709b506009))
+
+## [1.16.3](https://github.com/adobe/da-admin/compare/v1.16.2...v1.16.3) (2026-11-10)
+
+
+### Bug Fixes
+
+* **hlx6:** condition versions on verified ETag ([#339](https://github.com/adobe/da-admin/issues/339)) ([2f875a3](https://github.com/adobe/da-admin/commit/2f875a357542f955273f7a27081052698ded6e57)), closes [#325](https://github.com/adobe/da-admin/issues/325)
+
+## [1.16.2](https://github.com/adobe/da-admin/compare/v1.16.1...v1.16.2) (2026-11-05)
+
+
+### Bug Fixes
+
+* preserve dashboard migration sites on deploy ([#337](https://github.com/adobe/da-admin/issues/337)) ([47c01ea](https://github.com/adobe/da-admin/commit/47c01eaa9aad343ac324193789d7afa548d43dd5))
+
+## [1.16.1](https://github.com/adobe/da-admin/compare/v1.16.0...v1.16.1) (2026-11-04)
+
+
+### Bug Fixes
+
+* **hlx6:** improve dual-write reliability ([#336](https://github.com/adobe/da-admin/issues/336)) ([cb692a2](https://github.com/adobe/da-admin/commit/cb692a28bfb96e4b144e172a6bab9b606aed6bff)), closes [#328](https://github.com/adobe/da-admin/issues/328) [#324](https://github.com/adobe/da-admin/issues/324) [#326](https://github.com/adobe/da-admin/issues/326) [#327](https://github.com/adobe/da-admin/issues/327)
+
 # [1.16.0](https://github.com/adobe/da-admin/compare/v1.15.1...v1.16.0) (2026-10-15)
 
 

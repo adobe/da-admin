@@ -138,7 +138,7 @@ export async function getUsers(req, env) {
       }
     } catch (e) {
       // eslint-disable-next-line no-console
-      console.log('IMS token offline verification failed', e);
+      console.warn('IMS token offline verification failed:', e.code || e.name, e.message);
       return { email: 'anonymous' };
     }
 
@@ -197,13 +197,18 @@ function getIdents(user) {
 }
 
 // A page's assets live in a dot-folder next to it (e.g. `foo.html`'s images live under
-// `.foo/`). A recursive grant on `foo` or `foo/**` must also cover `.foo/**` so uploading
-// to a page's asset folder doesn't require a separate ACL entry.
+// `.foo/`). A grant on `foo`, `foo.html`, `foo/**` or `foo/+**` must also cover `.foo/**` so
+// uploading to a page's asset folder doesn't require a separate ACL entry. DA's own dot folders
+// (`.da/`, `.trash/`, ...) are never a page's asset folder.
+const RESERVED_DOT_FOLDERS = ['da', 'da-versions', 'helix', 'snapshots', 'trash', 'versions'];
+
 function dotFolderVariant(prefix) {
   const trimmed = prefix.endsWith('/') ? prefix.slice(0, -1) : prefix;
   const slashIdx = trimmed.lastIndexOf('/');
   const lastSegment = trimmed.slice(slashIdx + 1);
-  if (!lastSegment || lastSegment.startsWith('.')) return null;
+  if (!lastSegment || lastSegment.startsWith('.') || RESERVED_DOT_FOLDERS.includes(lastSegment)) {
+    return null;
+  }
   return `${trimmed.slice(0, slashIdx + 1)}.${lastSegment}/`;
 }
 
@@ -227,12 +232,19 @@ export function getUserActions(pathLookup, user, target) {
         return target.startsWith(prefix) || target === path.slice(0, -4)
           || (dotPrefix && target.startsWith(dotPrefix));
       }
-      if (target.length < path.length) return false;
       if (path.endsWith('/**')) {
+        if (target.length < path.length) return false;
         const prefix = path.slice(0, -2);
         const dotPrefix = dotFolderVariant(prefix);
         return target.startsWith(prefix) || (dotPrefix && target.startsWith(dotPrefix));
       }
+      const isHtml = path.endsWith('.html');
+      const page = isHtml ? path.slice(0, -5) : path;
+      const slashIdx = page.lastIndexOf('/');
+      const name = page.slice(slashIdx + 1);
+      const isPage = slashIdx > 0 && name && (isHtml || !name.includes('.'));
+      const dotPrefix = isPage && dotFolderVariant(page);
+      if (dotPrefix && target.startsWith(dotPrefix)) return true;
       if (target.endsWith('.html')) return target.slice(0, -5) === path || target === path;
       return target === path;
     }))
@@ -250,13 +262,15 @@ export function getUserActions(pathLookup, user, target) {
 function prepPathForSort(path) {
   if (path.endsWith('/+**')) return path.slice(0, -3);
   if (path.endsWith('/**')) return path.slice(0, -2);
+  // An exact page rule also matches the page's dot folder, so rules on that folder must win.
+  if (path.endsWith('.html')) return path.slice(0, -5);
   return path;
 }
 
 export function pathSorter({ path: path1 }, { path: path2 }) {
   const sp1 = prepPathForSort(path1);
   const sp2 = prepPathForSort(path2);
-  return sp2.length - sp1.length;
+  return sp2.length - sp1.length || path2.endsWith('.html') - path1.endsWith('.html');
 }
 
 /**
@@ -539,21 +553,10 @@ export function hasPermission(daCtx, path, action, keywordPath = false) {
 
   // is it the path from the context? then return the cached value
   if (k === p) {
-    const perm = daCtx.aclCtx.actionSet.has(action);
-    if (!perm) {
-      // eslint-disable-next-line no-console
-      console.log(`User ${daCtx.users.map((u) => u.email)} doesn't have permission to ${action} ${path}`);
-    }
-    return perm;
+    return daCtx.aclCtx.actionSet.has(action);
   }
 
   // The path is a sub-path which can happen during bulk operations
-
-  const permission = daCtx.users
+  return daCtx.users
     .every((u) => getUserActions(daCtx.aclCtx.pathLookup, u, p).actions.has(action));
-  if (!permission && !isKeyword) {
-    // eslint-disable-next-line no-console
-    console.warn(`User ${daCtx.users.map((u) => u.email)} does not have permission to ${action} ${path}`);
-  }
-  return permission;
 }

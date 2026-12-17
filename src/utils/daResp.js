@@ -41,6 +41,7 @@ export default function daResp({
   headers.append('Content-Type', normalizeCharset(contentType));
   // Revalidate on every use: otherwise browsers heuristically cache GET/HEAD and go stale
   headers.append('Cache-Control', 'private, no-cache');
+  headers.append('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; sandbox");
   if (contentLength) {
     headers.append('Content-Length', contentLength);
   }

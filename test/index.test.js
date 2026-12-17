@@ -11,6 +11,7 @@
  */
 import assert from 'node:assert';
 import esmock from 'esmock';
+import sinon from 'sinon';
 import handler from '../src/index.js';
 
 describe('fetch', () => {
@@ -119,10 +120,17 @@ describe('fetch', () => {
           api: 'list',
           org: 'kptdobe',
           key: '',
+          aclCtx: {
+            actionSet: new Set(),
+            pathLookup: new Map([['acapt@adobe.com', [{ path: '/site/docs/**', actions: ['read'] }]]]),
+          },
         }),
       },
       '../src/handlers/get.js': {
         default: async () => ({ status: 200, body: '[]', contentType: 'application/json' }),
+      },
+      '../src/routes/hlx6.js': {
+        listHlx6Org: async () => new Response('[]'),
       },
     });
 
@@ -237,7 +245,211 @@ describe('fetch', () => {
   });
 });
 
+describe('Helix 6 request routing', () => {
+  let hnd;
+  let fetchStub;
+  let dispatch;
+  let bridge;
+  let orgList;
+  let users;
+  let env;
+
+  before(async () => {
+    const route = { default: (...args) => dispatch(...args) };
+    hnd = await esmock('../src/index.js', {
+      '../src/handlers/get.js': route,
+      '../src/handlers/head.js': route,
+      '../src/handlers/post.js': route,
+      '../src/handlers/delete.js': route,
+      '../src/routes/hlx6.js': {
+        default: (...args) => bridge(...args),
+        listHlx6Org: (...args) => orgList(...args),
+      },
+    }, {
+      '../src/utils/auth.js': { getUsers: async () => users },
+    });
+  });
+
+  beforeEach(() => {
+    users = [{ email: 'test@example.com' }];
+    env = { DA_SITE_BACKENDS: { get: sinon.stub().resolves('da') } };
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').resolves('hlx6');
+    dispatch = sinon.stub().resolves({ status: 200, body: 'legacy content' });
+    bridge = sinon.stub().callsFake(({ req }) => new Response(req.method === 'HEAD' ? null : '{"source":"Helix 6"}'));
+    orgList = sinon.stub().resolves(new Response('[]'));
+    fetchStub = sinon.stub(globalThis, 'fetch').rejects(new Error('Unexpected outbound request'));
+    sinon.stub(console, 'log');
+    sinon.stub(console, 'error');
+  });
+
+  afterEach(() => {
+    sinon.restore();
+    assert(fetchStub.notCalled, 'cached site checks must not make network requests');
+  });
+
+  const request = (path, method = 'GET') => new Request(`https://admin.da.live${path}`, { method });
+
+  ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'].forEach((method) => {
+    it(`routes migrated ${method} before reaching legacy storage`, async () => {
+      const resp = await hnd.fetch(request('/source/org/site/file.html', method), env);
+      assert.strictEqual(resp.status, 200);
+      assert(dispatch.notCalled);
+      assert(bridge.calledOnce);
+      if (method === 'HEAD') {
+        assert.strictEqual(await resp.text(), '');
+      } else {
+        assert.strictEqual((await resp.json()).source, 'Helix 6');
+      }
+    });
+  });
+
+  [
+    ['/list/org/site', 'GET'],
+    ['/list/org/site/', 'HEAD'],
+    ['/config/org/site', 'GET'],
+    ['/config/org/site', 'POST'],
+    ['/versionlist/org/site/file.html', 'GET'],
+    ['/versionsource/org/site/id/version.html', 'GET'],
+    ['/versionsource/org/site/file.html', 'POST'],
+    ['/copy/org/site/file.html', 'POST'],
+    ['/move/org/site/file.html', 'POST'],
+    ['/media/org/site/image.jpg', 'POST'],
+    ['/api/source/ORG/SITE/file.html', 'GET'],
+  ].forEach(([path, method]) => {
+    it(`bridges site-scoped ${method} ${path}`, async () => {
+      const resp = await hnd.fetch(request(path, method), env);
+      assert.strictEqual(resp.status, 200);
+      assert(dispatch.notCalled);
+      assert(bridge.calledOnce);
+    });
+  });
+
+  it('refreshes migrated routing when the shared registry changes', async () => {
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').resolves('da');
+    const req = request('/source/org/site/file.html');
+    const legacy = await hnd.fetch(req, env);
+    assert.strictEqual(legacy.status, 200);
+    assert.strictEqual(await legacy.text(), 'legacy content');
+
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').resolves('hlx6');
+    const upgraded = await hnd.fetch(req, env);
+    assert.strictEqual(upgraded.status, 200);
+    assert(bridge.calledOnce);
+    assert(dispatch.calledOnce);
+
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').resolves('da');
+    assert.strictEqual((await hnd.fetch(req, env)).status, 200);
+    assert(dispatch.calledTwice);
+  });
+
+  ['org/site', 'org/site -> target/other'].forEach((entry) => {
+    it(`preserves reads and writes for dual-write entry ${entry}`, async () => {
+      env.HLX6_DUAL_WRITES = [entry];
+      const read = await hnd.fetch(request('/source/org/site/file.html'), env);
+      const write = await hnd.fetch(request('/source/org/site/file.html', 'PUT'), env);
+      assert.strictEqual(read.status, 200);
+      assert.strictEqual(write.status, 200);
+      assert(dispatch.calledTwice);
+      assert(fetchStub.notCalled);
+    });
+  });
+
+  it('bridges a migrated site when it leaves dual write', async () => {
+    env.HLX6_DUAL_WRITES = ['org/site'];
+    const req = request('/source/org/site/file.html');
+    assert.strictEqual((await hnd.fetch(req, env)).status, 200);
+
+    env.HLX6_DUAL_WRITES = [];
+    assert.strictEqual((await hnd.fetch(req, env)).status, 200);
+    assert(bridge.calledOnce);
+    assert(dispatch.calledOnce);
+  });
+
+  it('does not exempt the target of a mapped dual-write entry', async () => {
+    env.DA_SITE_BACKENDS.get.withArgs('target/other').resolves('hlx6');
+    const resp = await hnd.fetch(request('/source/target/other/file.html'), {
+      ...env,
+      HLX6_DUAL_WRITES: ['org/site -> target/other'],
+    });
+    assert.strictEqual(resp.status, 200);
+    assert(bridge.calledOnce);
+    assert(dispatch.notCalled);
+  });
+
+  [
+    ['/source/org/site/file.html', 'OPTIONS'],
+    ['/config/org', 'GET'],
+    ['/logout/org/site', 'GET'],
+  ].forEach(([path, method]) => {
+    it(`preserves ${method} ${path}`, async () => {
+      const resp = await hnd.fetch(request(path, method), env);
+      assert.strictEqual(resp.status, method === 'OPTIONS' ? 204 : 200);
+      assert(fetchStub.notCalled);
+    });
+  });
+
+  it('bridges mixed org listings', async () => {
+    const resp = await hnd.fetch(request('/list/org'), env);
+    assert.strictEqual(resp.status, 200);
+    assert(orgList.calledOnce);
+    assert(bridge.notCalled);
+    assert(dispatch.notCalled);
+  });
+
+  it('preserves authentication before checking sites', async () => {
+    users = [{ email: 'anonymous' }];
+    const resp = await hnd.fetch(request('/source/org/site/file.html'), env);
+    assert.strictEqual(resp.status, 401);
+    assert(fetchStub.notCalled);
+    assert(dispatch.notCalled);
+  });
+
+  it('rejects listings without read or descendant permission before checking the registry', async () => {
+    env.DA_CONFIG = {
+      get: async () => ({
+        permissions: { data: [{ path: '/allowed/**', actions: 'read', groups: 'test@example.com' }] },
+      }),
+    };
+    const resp = await hnd.fetch(request('/list/org/site'), env);
+    assert.strictEqual(resp.status, 403);
+    assert(env.DA_SITE_BACKENDS.get.notCalled);
+    assert(bridge.notCalled);
+    assert(dispatch.notCalled);
+  });
+
+  it('allows readable descendants before resolving a migrated listing', async () => {
+    env.DA_CONFIG = {
+      get: async () => ({
+        permissions: { data: [{ path: '/site/docs/**', actions: 'read', groups: 'test@example.com' }] },
+      }),
+    };
+    const resp = await hnd.fetch(request('/list/org/site'), env);
+    assert.strictEqual(resp.status, 200);
+    assert(bridge.calledOnce);
+    assert(env.DA_SITE_BACKENDS.get.calledWith('org/site'));
+  });
+
+  it('serves sites cached as DA', async () => {
+    const req = request('/source/org/site/file.html');
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').resolves('da');
+    assert.strictEqual((await hnd.fetch(req, env)).status, 200);
+    assert(dispatch.calledOnce);
+    assert(bridge.notCalled);
+  });
+
+  it('does not dispatch a write when registry resolution fails', async () => {
+    env.DA_SITE_BACKENDS.get.withArgs('org/site').rejects(new Error('KV unavailable'));
+    const req = request('/source/org/site/file.html', 'PUT');
+    assert.strictEqual((await hnd.fetch(req, env)).status, 500);
+    assert.strictEqual((await hnd.fetch(req, {})).status, 500);
+    assert(dispatch.notCalled);
+    assert(bridge.notCalled);
+  });
+});
+
 describe('.da-versions storage guard', () => {
+  const legacyEnv = { DA_SITE_BACKENDS: { get: async () => 'da' } };
+
   // Version and audit objects live at R2 key `{org}/{repo}/.da-versions/...`, so
   // daCtx.key (org stripped) is `{repo}/.da-versions/...`. The generic
   // source/list/delete routes must not reach that storage - only the ACL-aware
@@ -328,7 +540,7 @@ describe('.da-versions storage guard', () => {
 
     const resp = await hnd.fetch(
       { method: 'GET', url: 'http://www.example.com/versionsource/org/repo/1234/5678.html' },
-      {},
+      legacyEnv,
     );
     assert.strictEqual(resp.status, 200);
   });
@@ -350,7 +562,7 @@ describe('.da-versions storage guard', () => {
 
     const resp = await hnd.fetch(
       { method: 'GET', url: 'http://www.example.com/source/org/repo/path/file.html' },
-      {},
+      legacyEnv,
     );
     assert.strictEqual(resp.status, 200);
   });
@@ -416,7 +628,7 @@ describe('.da-versions storage guard', () => {
 
     const resp = await hnd.fetch(
       { method: 'GET', url: 'http://www.example.com/source/org/repo/my-da-versions-notes/file.html' },
-      {},
+      legacyEnv,
     );
     assert.strictEqual(resp.status, 200);
   });
@@ -448,7 +660,10 @@ describe('invalid routes', () => {
   });
 
   const fetchStatus = async (path, method) => {
-    const resp = await hnd.fetch({ method, url: `http://www.sample.com${path}` }, {});
+    const resp = await hnd.fetch(
+      { method, url: `http://www.sample.com${path}` },
+      { DA_SITE_BACKENDS: { get: async () => 'da' } },
+    );
     return resp.status;
   };
 

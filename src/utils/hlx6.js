@@ -12,7 +12,7 @@
 
 /*
  * Propagation of DA modifications to the Helix 6 (hlx6) source bus for sites that are
- * being migrated. Sites are declared in the HLX6_MIGRATION_SITES env variable as a list of
+ * being migrated. Sites are declared in the HLX6_DUAL_WRITES env variable as a list of
  * `org/site` (same org/site on hlx6) or `org/site -> org2/site2` (different hlx6 target).
  *
  * Propagation is best effort: it runs after the DA operation succeeded, in the background
@@ -20,12 +20,24 @@
  */
 
 export const DEFAULT_AEM_API = 'https://api.aem.live';
+export const HLX6_GONE = {
+  status: 410,
+  body: JSON.stringify({ error: 'Use https://api.aem.live instead.' }),
+};
 
 const SUCCESS = [200, 201, 204, 206];
+const RETRY_BUDGET_MS = 20000;
+const MAX_ATTEMPTS = 3;
 
-function log(...args) {
-  // eslint-disable-next-line no-console
-  console.log('[hlx6]', ...args);
+function retryDelay(value, attempt) {
+  const backoff = Math.floor((500 * (2 ** (attempt - 1))) * (0.5 + Math.random() * 0.5));
+  if (value) {
+    const seconds = Number(value);
+    if (Number.isFinite(seconds) && seconds >= 0) return Math.max(backoff, seconds * 1000);
+    const date = Date.parse(value);
+    if (Number.isFinite(date)) return Math.max(backoff, date - Date.now());
+  }
+  return backoff;
 }
 
 function parseOrgSite(str) {
@@ -34,7 +46,7 @@ function parseOrgSite(str) {
   return { org: parts[0], site: parts[1] };
 }
 
-function toList(value) {
+function toList(value, name) {
   if (!value) return [];
   if (Array.isArray(value)) return value;
   if (typeof value === 'string') {
@@ -45,7 +57,7 @@ function toList(value) {
         return Array.isArray(parsed) ? parsed : [];
       } catch {
         // eslint-disable-next-line no-console
-        console.error('[hlx6] Invalid JSON in HLX6_MIGRATION_SITES');
+        console.error(`[hlx6] Invalid JSON in ${name}`);
         return [];
       }
     }
@@ -55,13 +67,13 @@ function toList(value) {
 }
 
 /**
- * Parses the HLX6_MIGRATION_SITES env value.
+ * Parses the HLX6_DUAL_WRITES env value.
  * @param {string[]|string} value array (or JSON / comma separated string) of entries
  * @returns {Map<string, {org: string, site: string}>} `org/site` (DA) -> hlx6 target
  */
-export function parseMigrationSites(value) {
+export function parseDualWrites(value) {
   const map = new Map();
-  for (const entry of toList(value)) {
+  for (const entry of toList(value, 'HLX6_DUAL_WRITES')) {
     if (typeof entry !== 'string' || !entry.trim()) {
       // eslint-disable-next-line no-continue
       continue;
@@ -71,7 +83,7 @@ export function parseMigrationSites(value) {
     const target = to === undefined ? source : parseOrgSite(to);
     if (!source || !target || rest.length) {
       // eslint-disable-next-line no-console
-      console.error(`[hlx6] Ignoring invalid HLX6_MIGRATION_SITES entry: ${entry}`);
+      console.error(`[hlx6] Ignoring invalid HLX6_DUAL_WRITES entry: ${entry}`);
     } else {
       map.set(`${source.org}/${source.site}`, target);
     }
@@ -79,21 +91,44 @@ export function parseMigrationSites(value) {
   return map;
 }
 
-let cache = { key: undefined, map: new Map() };
+let dualWriteCache = { key: undefined, map: new Map() };
 
-function getMigrationSites(env) {
-  const value = env?.HLX6_MIGRATION_SITES;
+function getDualWrites(env) {
+  const value = env?.HLX6_DUAL_WRITES;
   const key = JSON.stringify(value) ?? '';
-  if (cache.key !== key) {
-    cache = { key, map: parseMigrationSites(value) };
-    const type = Array.isArray(value) ? 'array' : typeof value;
-    log(`HLX6_MIGRATION_SITES (${type}): ${JSON.stringify(value)}`);
-    const sites = [...cache.map.entries()]
-      .map(([from, to]) => `${from} -> ${to.org}/${to.site}`);
-    log(`${sites.length} site(s) in migration${sites.length ? `: ${sites.join(', ')}` : ''}`);
-    log(`AEM_API: ${env?.AEM_API || `${DEFAULT_AEM_API} (default)`}`);
+  if (dualWriteCache.key !== key) {
+    dualWriteCache = { key, map: parseDualWrites(value) };
   }
-  return cache.map;
+  return dualWriteCache.map;
+}
+
+function parseBackend(value, key) {
+  if (value === null) return undefined;
+  const backend = value.trim().toLowerCase();
+  if (backend === 'hlx6' || backend === 'da') return backend;
+  throw new Error(`Invalid site backend for ${key}`);
+}
+
+async function detectHlx6Site(namespace, key, hlxAdmin) {
+  const cached = parseBackend(await namespace.get(key), key);
+  if (cached !== undefined) return cached === 'hlx6';
+  const base = (hlxAdmin || 'https://admin.hlx.page').replace(/\/+$/, '');
+  const path = key.split('/').map(encodeURIComponent).join('/');
+  const resp = await fetch(`${base}/ping/${path}`, {
+    method: 'GET', redirect: 'manual', signal: AbortSignal.timeout(3000),
+  });
+  await resp.body?.cancel();
+  // Unregistered sites may be created later, so their DA result is short-lived.
+  if (!resp.ok && resp.status !== 404) {
+    throw new Error(`Site backend probe failed for ${key}: ${resp.status}`);
+  }
+  const migrated = resp.headers.has('x-api-upgrade-available');
+  try {
+    await namespace.put(key, migrated ? 'hlx6' : 'da', resp.status === 404 ? { expirationTtl: 300 } : undefined);
+  } catch (e) {
+    console.error('[hlx6] Failed to cache site backend', key, e.message);
+  }
+  return migrated;
 }
 
 /**
@@ -101,7 +136,7 @@ function getMigrationSites(env) {
  * Called on every request so the setup is visible in the logs at worker start.
  */
 export function initHlx6(env) {
-  getMigrationSites(env);
+  getDualWrites(env);
 }
 
 /**
@@ -110,7 +145,59 @@ export function initHlx6(env) {
  */
 export function getHlx6Target(env, org, site) {
   if (!org || !site) return undefined;
-  return getMigrationSites(env).get(`${org.toLowerCase()}/${site.toLowerCase()}`);
+  return getDualWrites(env).get(`${org.toLowerCase()}/${site.toLowerCase()}`);
+}
+
+/**
+ * Resolves the shared site registry, probing only missing entries and excluding dual writes.
+ * Request-scoped I/O is never shared between Worker requests.
+ * @returns {Promise<boolean>} Whether this site must use HLX6 instead of DA storage.
+ */
+export async function isHlx6Site(env, org, site) {
+  if (!org || !site) return false;
+  if (getHlx6Target(env, org, site)) return false;
+  const namespace = env.DA_SITE_BACKENDS;
+  if (!namespace) throw new Error('Missing DA_SITE_BACKENDS binding');
+  const key = `${org}/${site}`.toLowerCase();
+  return detectHlx6Site(namespace, key, env.HLX_ADMIN);
+}
+
+/**
+ * Caches the registry-only discovery gate for five minutes; never probes unknown sites.
+ * @returns {Promise<boolean>} Whether this org has a cached, non-dual-writing HLX6 site.
+ */
+export async function hasHlx6Sites(env, org) {
+  if (!org) return false;
+  const namespace = env.DA_SITE_BACKENDS;
+  if (!namespace) throw new Error('Missing DA_SITE_BACKENDS binding');
+  const cacheKey = `org:${org.toLowerCase()}`;
+  const cached = parseBackend(await namespace.get(cacheKey), cacheKey);
+  if (cached !== undefined) return cached === 'hlx6';
+  const prefix = `${org.toLowerCase()}/`;
+  let hasSites = false;
+  let cursor;
+  do {
+    // KV bulk reads accept at most 100 keys.
+    // eslint-disable-next-line no-await-in-loop
+    const page = await namespace.list({ prefix, limit: 100, cursor });
+    const keys = page.keys.map(({ name }) => name);
+    if (keys.length) {
+      // eslint-disable-next-line no-await-in-loop
+      const values = await namespace.get(keys);
+      if ([...values].some(([key, value]) => parseBackend(value, key) === 'hlx6'
+        && !getHlx6Target(env, org, key.slice(prefix.length)))) {
+        hasSites = true;
+        break;
+      }
+    }
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  try {
+    await namespace.put(cacheKey, hasSites ? 'hlx6' : 'da', { expirationTtl: 300 });
+  } catch (e) {
+    console.error('[hlx6] Failed to cache org discovery', cacheKey, e.message);
+  }
+  return hasSites;
 }
 
 /**
@@ -142,16 +229,15 @@ function getAuthHeaders(req) {
   };
 }
 
-async function hlx6Fetch(url, opts, audit, metadata) {
+async function hlx6FetchAttempt(url, opts, audit, metadata, deadline, attempt) {
   const requestId = crypto.randomUUID();
   const size = typeof opts.body === 'string'
     ? new TextEncoder().encode(opts.body).byteLength : opts.body?.byteLength;
   const type = opts.headers?.['content-type'];
-  const details = [type, size !== undefined ? `${size} bytes` : undefined].filter((d) => d);
-  log(`-> ${opts.method} ${url}${details.length ? ` (${details.join(', ')})` : ''}`);
   const start = Date.now();
   const request = {
     ...metadata,
+    attempt,
     requestId,
     method: opts.method,
     url: url.toString(),
@@ -160,14 +246,30 @@ async function hlx6Fetch(url, opts, audit, metadata) {
   };
   audit('request_started', request);
   let resp;
+  const controller = new AbortController();
+  let timer;
+  const timeout = new Promise((resolve, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error('hlx6 operation exceeded its 20-second budget'));
+    }, Math.max(0, deadline - Date.now()));
+  });
   try {
-    resp = await fetch(url, {
-      ...opts, headers: { ...opts.headers, 'x-request-id': requestId },
-    });
+    resp = await Promise.race([fetch(url, {
+      ...opts,
+      signal: controller.signal,
+      headers: { ...opts.headers, 'x-request-id': requestId },
+    }), timeout]);
   } catch (e) {
+    clearTimeout(timer);
     audit('request_failed', {
-      ...request, reason: 'network_error', error: e.message, durationMs: Date.now() - start,
+      ...request,
+      reason: controller.signal.aborted ? 'deadline_exceeded' : 'network_error',
+      error: e.message,
+      remoteOutcomeUnknown: true,
+      durationMs: Date.now() - start,
     });
+    e.remoteOutcomeUnknown = true;
     throw e;
   }
   const duration = Date.now() - start;
@@ -175,18 +277,34 @@ async function hlx6Fetch(url, opts, audit, metadata) {
   let bodyText = '';
   let bodyReadError;
   try {
-    bodyText = await resp.text();
+    bodyText = await Promise.race([resp.text(), timeout]);
   } catch (e) {
     bodyReadError = e.message;
     console.error('[hlx6] Unable to read response body', e);
+  } finally {
+    clearTimeout(timer);
   }
 
   const detailsList = [`requestId: ${requestId}`];
   const location = resp.headers?.get('location');
   if (location) detailsList.push(`location: ${location}`);
   const xError = resp.headers?.get('x-error');
+  const alreadyAbsent = opts.method === 'DELETE' && resp.status === 404
+    && !bodyReadError && ['[admin] Not found', '[AWS] Not Found'].includes(xError);
+  const uploadTooLarge = resp.status === 413 && size !== undefined;
+  if (uploadTooLarge) {
+    audit('propagation_unsupported', {
+      ...request,
+      reason: 'target_payload_too_large',
+      status: resp.status,
+      xError,
+      recovery: 'Use a target-supported upload mechanism or reduce the payload; unchanged retries cannot resolve HTTP 413.',
+    });
+  }
   if (xError) detailsList.push(`x-error: ${xError}`);
-  if (bodyText) {
+  if (opts.method === 'GET') {
+    detailsList.push('body: (content omitted)');
+  } else if (bodyText) {
     detailsList.push(`body: ${bodyText}`);
   } else {
     detailsList.push('body: (empty)');
@@ -202,37 +320,97 @@ async function hlx6Fetch(url, opts, audit, metadata) {
     responseRequestId: resp.headers?.get('x-request-id'),
     responseRayId: resp.headers?.get('cf-ray'),
     bodyReadError,
-    responseBody: bodyText.slice(0, 8192),
-    responseBodyTruncated: bodyText.length > 8192,
+    responseBody: opts.method === 'GET' ? '' : bodyText.slice(0, 8192),
+    responseBodyTruncated: opts.method !== 'GET' && bodyText.length > 8192,
+    retryAfter: resp.headers?.get('retry-after'),
+    ...(alreadyAbsent ? { outcome: 'already_absent' } : {}),
   });
 
-  if (resp.ok) {
-    log(`<- ${opts.method} ${url}: ${resp.status} in ${duration}ms${detailsSuffix}`);
-  } else {
+  if (!alreadyAbsent && !resp.ok) {
     // eslint-disable-next-line no-console
     console.error(`[hlx6] <- ${opts.method} ${url} failed: ${resp.status} in ${duration}ms${detailsSuffix}`);
-    throw new Error(`hlx6 ${opts.method} ${url} returned ${resp.status}`);
+    const error = new Error(`hlx6 ${opts.method} ${url} returned ${resp.status}`);
+    error.status = resp.status;
+    error.xError = xError;
+    error.retryAfter = resp.headers?.get('retry-after');
+    error.remoteOutcomeUnknown = resp.status >= 500;
+    throw error;
   }
-  return resp;
+  return {
+    ok: resp.ok, status: resp.status, headers: resp.headers, bodyText, bodyReadError,
+  };
 }
 
-function schedule(daCtx, label, fn, audit) {
+async function hlx6Fetch(url, opts, audit, metadata, deadline) {
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    if (Date.now() >= deadline) {
+      throw new Error('hlx6 operation exceeded its 20-second budget');
+    }
+    try {
+      // Reusing a mutation after an unknown remote outcome can duplicate versions
+      // or overwrite a later edit. Only an explicit rate-limit rejection is retried.
+      // eslint-disable-next-line no-await-in-loop
+      return await hlx6FetchAttempt(url, opts, audit, metadata, deadline, attempt);
+    } catch (error) {
+      const delayMs = retryDelay(error.retryAfter, attempt);
+      if (error.status !== 429 || attempt === MAX_ATTEMPTS
+        || Date.now() + delayMs >= deadline) {
+        audit('request_exhausted', {
+          ...metadata,
+          method: opts.method,
+          url: url.toString(),
+          attempts: attempt,
+          status: error.status,
+          reason: error.status === 429 ? 'retry_limit' : 'not_retryable',
+          remoteOutcomeUnknown: error.remoteOutcomeUnknown === true,
+        });
+        throw error;
+      }
+      audit('request_retry_scheduled', {
+        ...metadata,
+        method: opts.method,
+        url: url.toString(),
+        attempt,
+        delayMs,
+        status: error.status,
+      });
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, delayMs);
+      });
+    }
+  }
+  throw new Error('hlx6 retry attempts exhausted');
+}
+
+function schedule(daCtx, label, fn, audit, deadline) {
   const background = typeof daCtx.waitUntil === 'function';
   const start = Date.now();
   audit('operation_started', { background });
-  log(`${label}: propagating${background ? ' (background)' : ' (no waitUntil, not awaited)'}`);
   const promise = (async () => {
+    let timer;
     try {
-      const result = await fn();
+      const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          const error = new Error('hlx6 operation exceeded its 20-second budget; inspect logs for its remote outcome');
+          error.remoteOutcomeUnknown = true;
+          reject(error);
+        }, Math.max(0, deadline - Date.now()));
+      });
+      const result = await Promise.race([fn(), timeout]);
       const outcome = result === false ? 'failed' : 'succeeded';
       audit('operation_completed', { outcome, durationMs: Date.now() - start });
-      log(`${label}: ${outcome}`);
     } catch (e) {
       audit('operation_completed', {
-        outcome: 'failed', error: e.message, durationMs: Date.now() - start,
+        outcome: 'failed',
+        error: e.message,
+        remoteOutcomeUnknown: e.remoteOutcomeUnknown === true,
+        durationMs: Date.now() - start,
       });
       // eslint-disable-next-line no-console
       console.error(`[hlx6] ${label}: propagation failed`, e);
+    } finally {
+      clearTimeout(timer);
     }
   })();
   if (background) daCtx.waitUntil(promise);
@@ -261,6 +439,7 @@ function checkSync(label, {
     daStatus: resp?.status,
     daEtag: resp?.etag,
     daDocumentId: resp?.metadata?.id,
+    daVersionSnapshot: resp?.versionSnapshot,
     source: details?.source,
     destination: details?.destination,
     continuation: !!details?.continuationToken,
@@ -268,6 +447,7 @@ function checkSync(label, {
     target,
     sourceTarget: src?.target,
     destinationTarget: dest?.target,
+    actors: daCtx.users?.map(({ email }) => email).filter(Boolean),
   };
   const audit = (event, fields = {}) => {
     console.log('[hlx6:event]', JSON.stringify({
@@ -278,7 +458,6 @@ function checkSync(label, {
   const skip = (reason) => audit('operation_skipped', { reason });
   if (!SUCCESS.includes(resp?.status)) {
     skip('da_unsuccessful');
-    log(`${label}: skipped, DA status ${resp?.status}`);
     return undefined;
   }
   const headers = getAuthHeaders(req);
@@ -286,13 +465,14 @@ function checkSync(label, {
     skip('missing_authorization');
     return undefined;
   }
+  const deadline = Date.now() + RETRY_BUDGET_MS;
   return {
     audit,
     skip,
     fetch: (url, opts, metadata) => hlx6Fetch(url, {
       ...opts, headers: { ...headers, ...opts.headers },
-    }, audit, metadata),
-    schedule: (fn) => schedule(daCtx, label, fn, audit),
+    }, audit, metadata, deadline),
+    schedule: (fn) => schedule(daCtx, label, fn, audit, deadline),
   };
 }
 
@@ -352,7 +532,6 @@ export function syncSourcePut({
   if (!sync) return undefined;
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -363,7 +542,6 @@ export function syncSourcePut({
     return sync.schedule(() => sync.fetch(sourceUrl(env, target, path, true), { method: 'POST' }));
   }
   sync.skip('missing_data');
-  log(`${label}: skipped, no data in request`);
   return undefined;
 }
 
@@ -383,12 +561,10 @@ export function syncSourceDelete({
   if (!sync) return undefined;
   if (details?.continuationToken) {
     sync.skip('continuation');
-    log(`${label}: skipped, continuation request (already propagated)`);
     return undefined;
   }
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -411,12 +587,25 @@ function sameTarget(a, b) {
 async function copyOnHlx6(env, daCtx, sync, src, dest) {
   const isFolder = !daCtx.isFile;
   if (sameTarget(src.target, dest.target)) {
-    log(`server side ${isFolder ? 'folder' : 'file'} copy ${src.path} -> ${dest.path} on ${fmtTarget(dest.target)}`);
     const url = sourceUrl(env, dest.target, dest.path, isFolder);
     url.searchParams.set('source', isFolder ? `${src.path}/` : src.path);
     url.searchParams.set('collision', 'overwrite');
-    const resp = await sync.fetch(url, { method: 'PUT' });
-    return resp.ok;
+    try {
+      const resp = await sync.fetch(url, { method: 'PUT' }, { step: 'copy' });
+      sync.audit('operation_checkpoint', { step: 'copy_completed' });
+      return resp.ok;
+    } catch (error) {
+      if (error.status !== 404 || !['[admin] Not found', '[AWS] Not Found'].includes(error.xError)) {
+        throw error;
+      }
+      sync.audit('operation_checkpoint', {
+        step: 'copy_source_missing',
+        source: `${src.site}${src.path}`,
+        destination: `${dest.site}${dest.path}`,
+        recovery: isFolder ? 'Reconcile the DA destination folder before deleting the target source.' : 'Upload the committed DA destination.',
+      });
+      if (isFolder) return false;
+    }
   }
   if (isFolder) {
     sync.audit('propagation_unsupported', { reason: 'cross_site_folder' });
@@ -425,7 +614,6 @@ async function copyOnHlx6(env, daCtx, sync, src, dest) {
     return false;
   }
   const key = `${daCtx.org}/${dest.site}${dest.path}`;
-  log(`cross-site file copy: re-uploading ${key} from DA to ${fmtTarget(dest.target)}`);
   const obj = await env.AEM_CONTENT.get(key);
   if (!obj) {
     sync.audit('propagation_failed', { reason: 'da_object_missing', key });
@@ -434,7 +622,14 @@ async function copyOnHlx6(env, daCtx, sync, src, dest) {
     return false;
   }
   const data = new Blob([await obj.arrayBuffer()], { type: obj.httpMetadata?.contentType });
+  sync.audit('operation_checkpoint', {
+    step: 'destination_read',
+    key,
+    destinationEtag: obj.etag,
+    destinationDocumentId: obj.customMetadata?.id,
+  });
   const resp = await postFile(env, sync, dest.target, dest.path, data, daCtx.ext);
+  sync.audit('operation_checkpoint', { step: 'copy_completed', key });
   return resp.ok;
 }
 
@@ -461,12 +656,10 @@ export function syncCopy({
   if (!sync) return undefined;
   if (details?.continuationToken) {
     sync.skip('continuation');
-    log(`${label}: skipped, continuation request (already propagated)`);
     return undefined;
   }
   if (!src.path || !dest.path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -486,9 +679,12 @@ export function syncMove({
     req, resp, migrated: !!(src.target || dest.target), env, daCtx, details, src, dest,
   });
   if (!sync) return undefined;
+  if (details?.continuationToken || resp?.status === 206) {
+    sync.skip('partial_move');
+    return undefined;
+  }
   if (!src.path || !dest.path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
@@ -496,12 +692,19 @@ export function syncMove({
     if (dest.target) {
       const copied = await copyOnHlx6(env, daCtx, sync, src, dest);
       if (!copied) {
-        log(`${label}: copy failed, source not deleted on hlx6`);
+        // eslint-disable-next-line no-console
+        console.warn(`[hlx6] ${label}: copy failed, source not deleted on hlx6`);
         return false;
       }
     }
     if (src.target) {
-      await sync.fetch(sourceUrl(env, src.target, src.path, !daCtx.isFile), { method: 'DELETE' });
+      sync.audit('operation_checkpoint', { step: 'delete_started' });
+      await sync.fetch(
+        sourceUrl(env, src.target, src.path, !daCtx.isFile),
+        { method: 'DELETE' },
+        { step: 'delete' },
+      );
+      sync.audit('operation_checkpoint', { step: 'delete_completed' });
     }
     return true;
   });
@@ -522,11 +725,80 @@ export function syncVersion({
   if (!sync) return undefined;
   if (!path) {
     sync.skip('site_root');
-    log(`${label}: skipped, site root`);
     return undefined;
   }
 
   const url = new URL(`${sourceUrl(env, target, path)}/.versions`);
   if (comment) url.searchParams.set('comment', comment);
-  return sync.schedule(() => sync.fetch(url, { method: 'POST' }));
+  return sync.schedule(async () => {
+    if (!resp.versionSnapshot) {
+      sync.audit('propagation_failed', {
+        reason: 'version_snapshot_missing',
+        recovery: 'Resolve the exact DA snapshot before creating a target version.',
+      });
+      return false;
+    }
+    const snapshot = await env.AEM_CONTENT.get(`${daCtx.org}/${resp.versionSnapshot.key}`);
+    if (!snapshot) {
+      sync.audit('propagation_failed', { reason: 'version_snapshot_unavailable' });
+      return false;
+    }
+    const expected = new TextDecoder().decode(await snapshot.arrayBuffer());
+    const current = await sync.fetch(sourceUrl(env, target, path), { method: 'GET' });
+    if (current.bodyReadError || current.bodyText !== expected) {
+      sync.audit('propagation_failed', {
+        reason: 'version_content_mismatch',
+        recovery: 'Reconcile the target with the DA snapshot; no target version was requested.',
+      });
+      return false;
+    }
+    const targetEtag = current.headers.get('etag');
+    if (!targetEtag || !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(targetEtag)) {
+      sync.audit('propagation_failed', {
+        reason: 'version_etag_unavailable',
+        recovery: 'Target GET must supply a single strong ETag; no target version was requested.',
+      });
+      return false;
+    }
+    let version;
+    try {
+      version = await sync.fetch(url, {
+        method: 'POST', headers: { 'if-match': targetEtag },
+      }, { targetEtag });
+    } catch (error) {
+      if (error.status !== 412) throw error;
+      sync.audit('propagation_failed', {
+        reason: 'version_precondition_failed',
+        status: 412,
+        targetEtag,
+        recovery: 'Target changed after snapshot verification; no version was created. Reconcile before retrying.',
+      });
+      return false;
+    }
+    const location = version.headers.get('location');
+    const targetVersionUrl = location ? new URL(location, url) : undefined;
+    const prefix = `${sourceUrl(env, target, path)}/.versions/`;
+    if (!targetVersionUrl || !targetVersionUrl.href.startsWith(prefix)
+      || targetVersionUrl.search || targetVersionUrl.hash) {
+      sync.audit('propagation_failed', {
+        reason: 'version_location_unavailable',
+        location,
+        recovery: 'Target accepted the version but its contents could not be verified; do not blindly recreate it.',
+      });
+      return false;
+    }
+    sync.audit('operation_checkpoint', {
+      step: 'version_created', targetVersionUrl: targetVersionUrl.href,
+    });
+    const saved = await sync.fetch(targetVersionUrl, { method: 'GET' });
+    if (saved.bodyReadError || saved.bodyText !== expected) {
+      sync.audit('propagation_failed', {
+        reason: 'version_content_mismatch',
+        targetVersionUrl: targetVersionUrl.href,
+        recovery: 'A concurrent target edit may have been snapshotted. Inspect the created version; do not blindly recreate it.',
+      });
+      return false;
+    }
+    return true;
+  });
 }
