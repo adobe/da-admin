@@ -35,7 +35,8 @@ export default function daResp({
   const headers = new Headers();
   headers.append('Access-Control-Allow-Origin', '*');
   headers.append('Access-Control-Allow-Methods', 'HEAD, GET, PUT, POST, DELETE');
-  headers.append('Access-Control-Allow-Headers', '*');
+  // The '*' wildcard never covers Authorization (Fetch spec), so it must be listed explicitly
+  headers.append('Access-Control-Allow-Headers', 'Authorization, *');
   headers.append('Access-Control-Expose-Headers', 'X-da-actions, X-da-child-actions, X-da-acltrace, X-da-id, da-continuation-token, ETag, x-error');
   headers.append('Content-Type', normalizeCharset(contentType));
   headers.append('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; sandbox");

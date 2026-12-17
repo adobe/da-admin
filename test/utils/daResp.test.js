@@ -27,7 +27,7 @@ describe('DA Resp', () => {
     assert.strictEqual(200, resp.status);
     assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Origin'));
     assert.strictEqual('HEAD, GET, PUT, POST, DELETE', resp.headers.get('Access-Control-Allow-Methods'));
-    assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Headers'));
+    assert.strictEqual('Authorization, *', resp.headers.get('Access-Control-Allow-Headers'));
     assert.strictEqual('X-da-actions, X-da-child-actions, X-da-acltrace, X-da-id, da-continuation-token, ETag, x-error', resp.headers.get('Access-Control-Expose-Headers'));
     assert.strictEqual('text/plain; charset=utf-8', resp.headers.get('Content-Type'));
     assert.strictEqual('777', resp.headers.get('Content-Length'));
@@ -56,7 +56,7 @@ describe('DA Resp', () => {
     assert.strictEqual(404, resp.status);
     assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Origin'));
     assert.strictEqual('HEAD, GET, PUT, POST, DELETE', resp.headers.get('Access-Control-Allow-Methods'));
-    assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Headers'));
+    assert.strictEqual('Authorization, *', resp.headers.get('Access-Control-Allow-Headers'));
     assert.strictEqual('X-da-actions, X-da-child-actions, X-da-acltrace, X-da-id, da-continuation-token, ETag, x-error', resp.headers.get('Access-Control-Expose-Headers'));
     assert.strictEqual('application/json', resp.headers.get('Content-Type'));
     assert(!resp.headers.get('Content-Length'));
@@ -72,7 +72,7 @@ describe('DA Resp', () => {
     assert.strictEqual(500, resp.status);
     assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Origin'));
     assert.strictEqual('HEAD, GET, PUT, POST, DELETE', resp.headers.get('Access-Control-Allow-Methods'));
-    assert.strictEqual('*', resp.headers.get('Access-Control-Allow-Headers'));
+    assert.strictEqual('Authorization, *', resp.headers.get('Access-Control-Allow-Headers'));
     assert(resp.headers.get('X-da-actions') === null);
     assert(resp.headers.get('X-da-child-actions') === null);
     assert(resp.headers.get('X-da-acltrace') === null);
