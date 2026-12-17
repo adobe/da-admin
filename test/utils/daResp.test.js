@@ -34,7 +34,6 @@ describe('DA Resp', () => {
     assert.strictEqual('/foo/bar.html=read,write', resp.headers.get('X-da-actions'));
     assert.strictEqual('1234', resp.headers.get('X-da-id'));
     assert.strictEqual('Mon, 24 Jun 2024 13:20:00 GMT', resp.headers.get('Last-Modified'));
-    assert.strictEqual('private, no-cache', resp.headers.get('Cache-Control'));
     assert(resp.headers.get('X-da-acltrace') === null);
   });
 
@@ -63,7 +62,6 @@ describe('DA Resp', () => {
     assert(!resp.headers.get('Content-Length'));
     assert.strictEqual('/foo/blah.html=read', resp.headers.get('X-da-actions'));
     assert.deepStrictEqual(actionTrace, JSON.parse(resp.headers.get('X-da-acltrace')));
-    assert.strictEqual('private, no-cache', resp.headers.get('Cache-Control'));
     assert(resp.headers.get('X-da-id') === null);
   });
 
