@@ -81,6 +81,50 @@ describe('Helix 6 compatibility bridge', () => {
     assert.strictEqual(resp.headers.get('x-da-actions'), null);
   });
 
+  it('forwards the caller user agent, referer and IP so the upstream can attribute traffic', async () => {
+    fetchStub.resolves(new Response('source bytes'));
+    await call('/source/org/site/a.html', {
+      headers: {
+        'user-agent': 'Mozilla/5.0 (Windows NT 10.0) Chrome/158.0.0.0',
+        referer: 'https://main--site--org.preview.da.live/',
+        'cf-connecting-ip': '155.190.1.6',
+        'x-forwarded-for': '10.0.0.1',
+        origin: 'https://main--site--org.preview.da.live',
+      },
+    });
+    const { headers } = fetchStub.firstCall.args[1];
+    assert.strictEqual(headers.get('user-agent'), 'Mozilla/5.0 (Windows NT 10.0) Chrome/158.0.0.0');
+    assert.strictEqual(headers.get('referer'), 'https://main--site--org.preview.da.live/');
+    assert.strictEqual(headers.get('x-forwarded-for'), '155.190.1.6');
+    assert.strictEqual(headers.get('via'), '1.1 da-admin');
+    assert.strictEqual(headers.get('origin'), null);
+  });
+
+  it('marks bridged requests without client context as coming from da-admin', async () => {
+    fetchStub.resolves(new Response('[]', { headers: { 'content-type': 'application/json' } }));
+    await call('/list/org/site/folder');
+    const { headers } = fetchStub.firstCall.args[1];
+    assert.strictEqual(headers.get('via'), '1.1 da-admin');
+    assert.strictEqual(headers.get('user-agent'), null);
+    assert.strictEqual(headers.get('referer'), null);
+    assert.strictEqual(headers.get('x-forwarded-for'), null);
+  });
+
+  it('forwards client context on saves too', async () => {
+    fetchStub.resolves(new Response(null, { status: 201 }));
+    const body = new FormData();
+    body.append('data', '<main></main>');
+    await call('/source/org/site/a.html', {
+      method: 'POST',
+      body,
+      headers: { 'user-agent': 'node', 'cf-connecting-ip': '44.194.101.138' },
+    });
+    const { headers } = fetchStub.firstCall.args[1];
+    assert.strictEqual(headers.get('user-agent'), 'node');
+    assert.strictEqual(headers.get('x-forwarded-for'), '44.194.101.138');
+    assert.strictEqual(headers.get('via'), '1.1 da-admin');
+  });
+
   it('restores weak If-None-Match and precedence over If-Match', async () => {
     fetchStub.resolves(new Response('unchanged', { headers: { etag: '"revision"' } }));
     const resp = await call('/source/org/site/a.json', {
