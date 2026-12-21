@@ -96,7 +96,14 @@ async function requestHlx6(req, env, path, {
   if (!/^Bearer \S+$/i.test(auth)) return errorResponse(401, 'A caller Bearer token is required.', method === 'HEAD');
 
   const url = `${env.AEM_API || DEFAULT_AEM_API}/${path}`;
-  const headers = new Headers({ authorization: auth });
+  const headers = new Headers({ authorization: auth, via: '1.1 da-admin' });
+  // Attribute upstream logs and rate limits to the calling client rather than this worker.
+  // Origin is not forwarded: the upstream applies CSRF checks to it.
+  ['user-agent', 'referer'].forEach((name) => {
+    if (req.headers.has(name)) headers.set(name, req.headers.get(name));
+  });
+  const clientIp = req.headers.get('cf-connecting-ip');
+  if (clientIp) headers.set('x-forwarded-for', clientIp);
   if (type) headers.set('content-type', type);
   if (conditional) {
     ['if-match', 'if-none-match'].forEach((name) => {
