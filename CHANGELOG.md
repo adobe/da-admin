@@ -1,3 +1,10 @@
+## [1.18.3](https://github.com/adobe/da-admin/compare/v1.18.2...v1.18.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* **hlx6:** forward caller user agent, referer and IP to api.aem.live ([#355](https://github.com/adobe/da-admin/issues/355)) ([e524076](https://github.com/adobe/da-admin/commit/e5240766bb7bf3e85562f40f97ccb6f76db142f0))
+
 ## [1.18.2](https://github.com/adobe/da-admin/compare/v1.18.1...v1.18.2) (2026-12-14)
 
 
