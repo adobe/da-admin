@@ -39,7 +39,6 @@ export default async function moveObject(env, daCtx, details) {
   // Note: this is not guaranteed to exist
   if (!daCtx.isFile) initialKeys.push(`${details.source}.props`);
 
-  const results = [];
   let ContinuationToken;
 
   do {
@@ -60,16 +59,12 @@ export default async function moveObject(env, daCtx, details) {
         .filter((key) => hasPermission(daCtx, key, 'write'))
         .filter((key) => hasPermission(daCtx, key.replace(details.source, details.destination), 'write'))
         .map(async (key) => {
-          const result = { key };
           const copied = await copyFile(config, env, daCtx, key, details, true);
           // Only delete the source if the file was successfully copied
           if (copied.$metadata.httpStatusCode === 200) {
-            const deleted = await deleteObject(client, daCtx, key, env, true);
-            result.status = deleted.status === 204 ? 204 : deleted.status;
-          } else {
-            result.status = copied.$metadata.httpStatusCode;
+            await deleteObject(client, daCtx, key, env, true);
           }
-          return result;
+          return copied.$metadata.httpStatusCode;
         });
 
       // eslint-disable-next-line no-await-in-loop
@@ -82,7 +77,11 @@ export default async function moveObject(env, daCtx, details) {
         });
         return { body: JSON.stringify({ error: 'partial_failure', failed: failed.length }), status: 500, error: failed[0]?.reason?.message };
       }
-      results.push(...settled.map((r) => r.value));
+      // Only report absence when all initial keys were checked and no children were listed.
+      if (!ContinuationToken && !NextContinuationToken && !Contents.length
+        && settled.length === initialKeys.length && settled.every((r) => r.value === 404)) {
+        return { body: '', status: 404 };
+      }
 
       ContinuationToken = NextContinuationToken;
     } catch (e) {
