@@ -14,6 +14,25 @@ import assert from 'node:assert';
 import daResp from '../../src/utils/daResp.js';
 
 describe('DA Resp', () => {
+  it('does not advertise JSON when a completed delete returns no content', () => {
+    const resp = daResp({ status: 204 });
+    assert.strictEqual(resp.status, 204);
+    assert.strictEqual(resp.body, null);
+    assert.strictEqual(resp.headers.has('Content-Type'), false);
+  });
+
+  it('preserves an explicit media type for a 204 response', () => {
+    const resp = daResp({ status: 204, contentType: 'application/octet-stream' });
+    assert.strictEqual(resp.headers.get('Content-Type'), 'application/octet-stream');
+  });
+
+  it('keeps the JSON default for a partial delete with a continuation token', async () => {
+    const payload = { continuationToken: 'next' };
+    const resp = daResp({ status: 206, body: JSON.stringify(payload) });
+    assert.match(resp.headers.get('Content-Type'), /^application\/json/);
+    assert.deepStrictEqual(await resp.json(), payload);
+  });
+
   it('test 200 normal', async () => {
     const aclCtx = { actionSet: ['read', 'write'], pathLookup: new Map() };
     const ctx = { key: 'foo/bar.html', aclCtx };
