@@ -163,9 +163,15 @@ export default async function copyObject(env, daCtx, details, isRename) {
         }
       }
     }
-    await Promise.all(sourceKeys.map(async (key) => {
-      await copyFile(config, env, daCtx, key, details, isRename);
-    }));
+    const copies = await Promise.all(sourceKeys.map(
+      (key) => copyFile(config, env, daCtx, key, details, isRename),
+    ));
+    // Listed children establish that a folder exists even without a marker or .props.
+    const initialKeyCount = daCtx.ext ? 1 : 2;
+    if (!continuationToken && sourceKeys.length === initialKeyCount
+      && copies.every((copy) => copy?.$metadata?.httpStatusCode === 404)) {
+      return { body: '', status: 404 };
+    }
 
     if (remainingKeys.length) {
       await env.DA_JOBS.put(continuationToken, JSON.stringify(remainingKeys));

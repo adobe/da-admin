@@ -252,6 +252,30 @@ describe('Move', () => {
     );
   });
 
+  ['somewhere/missing.html', 'somewhere/missing-folder'].forEach((source) => {
+    it(`returns 404 without deleting a missing source: ${source}`, async () => {
+      mockSendFn = () => ({});
+      const moveObject = await esmock('../../../src/storage/object/move.js', {
+        '@aws-sdk/client-s3': { S3Client: MockS3Client },
+        '../../../src/storage/object/copy.js': {
+          copyFile: () => ({ $metadata: { httpStatusCode: 404 } }),
+        },
+        '../../../src/storage/object/delete.js': { deleteObject: () => assert.fail('unexpected delete') },
+      });
+      const pathLookup = new Map();
+      pathLookup.set('blah@foo.org', [{ path: '/somewhere/+**', actions: ['read', 'write'] }]);
+      const ctx = {
+        org: 'myorg',
+        aclCtx: { pathLookup, actionSet: new Set(['read', 'write']) },
+        users: [{ email: 'blah@foo.org' }],
+        isFile: source.endsWith('.html'),
+        key: source,
+      };
+      const resp = await moveObject({}, ctx, { source, destination: 'somewhere/target' });
+      assert.strictEqual(resp.status, 404);
+    });
+  });
+
   it('Returns 204 (not 500) when some source keys do not exist (NoSuchKey)', async () => {
     mockSendFn = () => ({ Contents: [{ Key: 'myorg/somewhere/b.html' }] });
 

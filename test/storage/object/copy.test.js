@@ -883,6 +883,22 @@ describe('Object copy', () => {
     });
   });
 
+  for (const key of ['missing.html', 'missing-folder']) {
+    it(`returns 404 when copying a missing source: ${key}`, async () => {
+      s3Mock.on(ListObjectsV2Command).resolves({});
+      const { default: copy } = await esmock('../../../src/storage/object/copy.js', {
+        '../../../src/storage/object/get.js': { default: async () => ({ status: 404 }) },
+      });
+      const ctx = {
+        org: 'foo', key, ext: key.endsWith('.html') ? 'html' : '', users: [{ email: 'haha@foo.com' }],
+      };
+      ctx.aclCtx = await getAclCtx({}, ctx.org, ctx.users, '/');
+      const resp = await copy({}, ctx, { source: key, destination: 'target' }, false);
+      assert.strictEqual(resp.status, 404);
+      assert.strictEqual(s3Mock.commandCalls(CopyObjectCommand).length, 0);
+    });
+  }
+
   describe('Copies a list of files', async () => {
     it('handles no continuation token', async () => {
       s3Mock.on(ListObjectsV2Command).resolves({

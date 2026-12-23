@@ -544,6 +544,22 @@ export default (ctx) => describe('Integration Tests: it tests', function () {
     assert.ok(fileNames.includes('page2'), 'Should list page2');
   });
 
+  for (const operation of ['copy', 'move']) {
+    it(`[super user] should return 404 for a missing ${operation} source`, async () => {
+      const {
+        serverUrl, org, repo, superUser,
+      } = ctx;
+      const formData = new FormData();
+      formData.append('destination', `/${org}/${repo}/test-folder/target.html`);
+      const resp = await fetch(`${serverUrl}/${operation}/${org}/${repo}/test-folder/missing.html`, {
+        method: 'POST',
+        body: formData,
+        headers: { Authorization: `Bearer ${superUser.accessToken}` },
+      });
+      assert.strictEqual(resp.status, 404);
+    });
+  }
+
   it('[super user] should copy a page within the org', async () => {
     const {
       serverUrl, org, repo, superUser,
