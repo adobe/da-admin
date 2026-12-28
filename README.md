@@ -126,6 +126,9 @@ than silently selecting an author. HTML transformations, validation, request
 limits, and empty-document restore points are not identical to DA.
 
 Org config, authentication, logout, and CORS preflight remain available locally.
+Saving the config of an org that has an AEM config but no permissions sheet looks up
+the org at `AEM_API` with the caller's token: users with the `admin` or `config_admin`
+role there and DA ops can save it. If the lookup fails, the save returns 503.
 The bridge does not change the HLX6 editor's org-config inheritance behavior.
 In da-admin, sites configured for dual write in `HLX6_DUAL_WRITES` retain normal
 DA behavior during migration, even if the registry identifies them as `hlx6`.

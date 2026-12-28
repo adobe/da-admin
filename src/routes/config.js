@@ -12,7 +12,8 @@
 
 import putKv from '../storage/kv/put.js';
 import getKv from '../storage/kv/get.js';
-import { configPermissionPath, hasPermission } from '../utils/auth.js';
+import { configPermissionPath, hasPermission, isDaOps } from '../utils/auth.js';
+import { requestHlx6 } from '../utils/hlx6.js';
 
 /**
  * Grants config access through either the resource CONFIG keyword or the org CONFIG keyword.
@@ -26,9 +27,34 @@ export function hasConfigPermission(daCtx, action) {
     || hasPermission(daCtx, 'CONFIG', action, true);
 }
 
+/**
+ * Checks in AEM whether the caller administers the org. The API returns the org's users only to
+ * the roles that can change its AEM config (admin and config_admin).
+ * @param {{req: Request, env: Env, daCtx: DaCtx}} options Org config request and context.
+ * @returns {Promise<{status: number, error?: string}|null>} Error response, or null if allowed.
+ */
+async function checkOrgAdmin({ req, env, daCtx }) {
+  const resp = await requestHlx6(req, env, `${encodeURIComponent(daCtx.org)}/config.json`, { method: 'GET' });
+  // An org without an AEM config has no admins to check against.
+  if (resp.status === 404) return null;
+  if (resp.ok && (await resp.json()).users) return null;
+  if (resp.ok || resp.status === 403) {
+    daCtx.aclCtx.actionSet.delete('write');
+    return { status: 403 };
+  }
+  return { status: 503, error: `Could not look up the org admins (${resp.status}).` };
+}
+
 export async function postConfig({ req, env, daCtx }) {
   if (!hasConfigPermission(daCtx, 'write')) {
     return { status: 403 };
+  }
+
+  // Without a permissions sheet, the org config is managed by the org's AEM admins.
+  if (!daCtx.key && daCtx.aclCtx.pathLookup.size === 0
+    && !daCtx.users.every((user) => isDaOps(env, user))) {
+    const error = await checkOrgAdmin({ req, env, daCtx });
+    if (error) return error;
   }
 
   return putKv(req, env, daCtx);

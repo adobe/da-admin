@@ -24,6 +24,9 @@ source:
     description: |
       Create a config for an org, repo, or source.
 
+      If the org has an AEM config but no permissions sheet, only its AEM admins can save the org
+      config.
+
     parameters:
       - $ref: "./parameters.yaml#/orgParam"
       - $ref: "./parameters.yaml#/repoParam"
@@ -47,5 +50,9 @@ source:
         $ref: "./responses.yaml#/201"
       '400':
         $ref: "./responses.yaml#/400"
+      '403':
+        $ref: "./responses.yaml#/403"
       '500':
         $ref: "./responses.yaml#/500"
+      '503':
+        $ref: "./responses.yaml#/503"
