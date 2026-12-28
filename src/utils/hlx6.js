@@ -10,6 +10,8 @@
  * governing permissions and limitations under the License.
  */
 
+import daResp from './daResp.js';
+
 /*
  * Propagation of DA modifications to the Helix 6 (hlx6) source bus for sites that are
  * being migrated. Sites are declared in the HLX6_DUAL_WRITES env variable as a list of
@@ -198,6 +200,74 @@ export async function hasHlx6Sites(env, org) {
     console.error('[hlx6] Failed to cache org discovery', cacheKey, e.message);
   }
   return hasSites;
+}
+
+/**
+ * Builds a non-cacheable DA error response, omitting the body for HEAD.
+ * @param {number} status HTTP status.
+ * @param {string} error Client-visible error message.
+ * @param {boolean} [head=false] Whether to omit the response body.
+ * @returns {Response} Legacy-host error response.
+ */
+export function errorResponse(status, error, head = false) {
+  const resp = daResp({ status, error, body: head ? undefined : JSON.stringify({ error }) });
+  resp.headers.set('cache-control', 'private, no-store');
+  return resp;
+}
+
+/**
+ * Calls HLX6 with one caller Bearer token, without mutation retries.
+ * Authentication, transport failures and redirects become explicit responses.
+ * @param {Request} req Legacy request carrying the caller credentials.
+ * @param {Env} env Worker bindings and API base URL.
+ * @param {string} path Encoded API path relative to the configured base URL.
+ * @param {Object} [options={}] Upstream request overrides.
+ * @param {string} [options.method] HTTP method, defaulting to the legacy request method.
+ * @param {BodyInit} [options.body] Raw source bytes or editor-config JSON.
+ * @param {string} [options.type] MIME type of the upstream payload.
+ * @param {boolean} [options.conditional=false] Whether to forward If-Match/If-None-Match.
+ * @param {number} [options.timeout=20000] Upstream timeout in milliseconds.
+ * @returns {Promise<Response>} Upstream response or explicit bridge error.
+ */
+export async function requestHlx6(req, env, path, {
+  method = req.method, body, type, conditional = false, timeout = 20000,
+} = {}) {
+  const auth = req.headers.get('authorization') || '';
+  if (auth.includes(',')) {
+    return errorResponse(410, 'Multiple author tokens are not supported. Use https://api.aem.live instead.', method === 'HEAD');
+  }
+  if (!/^Bearer \S+$/i.test(auth)) return errorResponse(401, 'A caller Bearer token is required.', method === 'HEAD');
+
+  const url = `${env.AEM_API || DEFAULT_AEM_API}/${path}`;
+  const headers = new Headers({ authorization: auth, via: '1.1 da-admin' });
+  // Attribute upstream logs and rate limits to the calling client rather than this worker.
+  // Origin is not forwarded: the upstream applies CSRF checks to it.
+  ['user-agent', 'referer'].forEach((name) => {
+    if (req.headers.has(name)) headers.set(name, req.headers.get(name));
+  });
+  const clientIp = req.headers.get('cf-connecting-ip');
+  if (clientIp) headers.set('x-forwarded-for', clientIp);
+  if (type) headers.set('content-type', type);
+  if (conditional) {
+    ['if-match', 'if-none-match'].forEach((name) => {
+      if (req.headers.has(name)) headers.set(name, req.headers.get(name));
+    });
+  }
+  try {
+    const resp = await fetch(url, {
+      method, headers, body, redirect: 'manual', signal: AbortSignal.timeout(timeout),
+    });
+    if (resp.status >= 300 && resp.status < 400 && resp.status !== 304) {
+      await resp.body?.cancel();
+      console.error('[hlx6] Unexpected bridge upstream redirect', method, path, resp.status);
+      return errorResponse(502, 'Unexpected redirect from https://api.aem.live.', method === 'HEAD');
+    }
+    if (resp.status >= 400) console.error('[hlx6] Bridge upstream error', method, path, resp.status);
+    return resp;
+  } catch (e) {
+    console.error('[hlx6] Bridge request failed', method, path, e.name);
+    return errorResponse(502, 'Request to https://api.aem.live failed; mutations are not automatically retried.', method === 'HEAD');
+  }
 }
 
 /**
