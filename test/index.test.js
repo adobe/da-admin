@@ -521,12 +521,33 @@ describe('Org config writes without a permissions sheet', () => {
     assert(env.DA_CONFIG.put.calledOnce);
   });
 
-  [401, 429, 500, 503].forEach((status) => {
+  it('looks up the org name as it is stored', async () => {
+    const resp = await save('/config/a%2f..%2forg');
+    assert.strictEqual(resp.status, 403);
+    assert.strictEqual(fetchStub.firstCall.args[0], 'https://api.example.com/a%252f..%252forg/config.json');
+  });
+
+  it('does not look up admins without an org', async () => {
+    await save('/config');
+    assert(fetchStub.notCalled);
+  });
+
+  [201, 202, 204, 206, 400, 401, 429, 500, 503].forEach((status) => {
     it(`asks to retry when the admin lookup returns ${status}`, async () => {
-      fetchStub.resolves(new Response(null, { status }));
+      fetchStub.resolves(new Response(status === 204 ? null : '{"users":[]}', { status }));
       const resp = await save('/config/org/');
       assert.strictEqual(resp.status, 503);
       assert.strictEqual(resp.headers.get('x-error'), `Could not look up the org admins (${status}).`);
+      assert(env.DA_CONFIG.put.notCalled);
+    });
+  });
+
+  ['', '<html></html>', 'null'].forEach((body) => {
+    it(`asks to retry when the admin lookup returns "${body}"`, async () => {
+      fetchStub.resolves(new Response(body));
+      const resp = await save('/config/org/');
+      assert.strictEqual(resp.status, 503);
+      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins (200).');
       assert(env.DA_CONFIG.put.notCalled);
     });
   });
@@ -552,12 +573,19 @@ describe('Org config writes without a permissions sheet', () => {
   ].forEach((user) => {
     it(`saves the config for DA ops user ${user.email} without a lookup`, async () => {
       users = [user];
-      env.DA_OPS_IMS_ORG = 'opsorg';
+      env.DA_OPS_IMS_ORG = 'first , OPSORG';
       env.DA_OPS_IMS_BOT_EMAIL = 'bot@example.com';
       const resp = await save('/config/org/');
       assert.strictEqual(resp.status, 201);
       assert(fetchStub.notCalled);
     });
+  });
+
+  it('matches DA ops users by their full email', async () => {
+    users = [{ email: 'robot@example.com' }];
+    env.DA_OPS_IMS_BOT_EMAIL = 'bot@example.com';
+    assert.strictEqual((await save('/config/org/')).status, 403);
+    assert(env.DA_CONFIG.put.notCalled);
   });
 
   it('requires every caller to be a DA ops user', async () => {
