@@ -15,7 +15,7 @@ import esmock from 'esmock';
 
 describe('Config', () => {
   it('Test postConfig has permission', async () => {
-    const ctx = {};
+    const ctx = { key: '', aclCtx: { pathLookup: new Map([['test@example.com', []]]) } };
     const env = {};
     const req = {};
 
@@ -76,7 +76,7 @@ describe('Config', () => {
   });
 
   it('Test postConfig site config uses /{site}/CONFIG permission', async () => {
-    const ctx = { site: 'mysite' };
+    const ctx = { site: 'mysite', key: 'mysite' };
     const env = {};
     const req = {};
 

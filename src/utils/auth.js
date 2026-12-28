@@ -196,6 +196,17 @@ function getIdents(user) {
   return idents.map((ident) => ident?.toLowerCase());
 }
 
+/**
+ * Whether the user belongs to the DA ops org or is the DA ops bot, which can write everywhere.
+ */
+export function isDaOps(env, user) {
+  const ops = [env.DA_OPS_IMS_ORG, env.DA_OPS_IMS_BOT_EMAIL]
+    .flatMap((groups) => (groups || '').toLowerCase().split(','))
+    .map((group) => group.trim())
+    .filter((group) => group.length > 0);
+  return getIdents(user).some((ident) => ops.includes(ident));
+}
+
 // A page's assets live in a dot-folder next to it (e.g. `foo.html`'s images live under
 // `.foo/`). A grant on `foo`, `foo.html`, `foo/**` or `foo/+**` must also cover `.foo/**` so
 // uploading to a page's asset folder doesn't require a separate ACL entry. DA's own dot folders

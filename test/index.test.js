@@ -446,6 +446,182 @@ describe('Helix 6 request routing', () => {
   });
 });
 
+describe('Org config writes without a permissions sheet', () => {
+  let hnd;
+  let fetchStub;
+  let users;
+  let env;
+
+  before(async () => {
+    hnd = await esmock('../src/index.js', {}, {
+      '../src/utils/auth.js': { getUsers: async () => users },
+    });
+  });
+
+  beforeEach(() => {
+    users = [{ email: 'test@example.com' }];
+    env = {
+      AEM_API: 'https://api.example.com',
+      DA_CONFIG: { get: sinon.stub().resolves(null), put: sinon.stub().resolves() },
+      DA_SITE_BACKENDS: { get: sinon.stub().resolves('da') },
+    };
+    fetchStub = sinon.stub(globalThis, 'fetch').resolves(new Response(null, { status: 403 }));
+    sinon.stub(console, 'error');
+  });
+
+  afterEach(() => sinon.restore());
+
+  const save = (path, method = 'POST', authorization = 'Bearer caller') => {
+    const body = new FormData();
+    body.append('config', '{"data":[],":type":"sheet",":sheetname":"data"}');
+    return hnd.fetch(new Request(`https://admin.da.live${path}`, { method, body, headers: { authorization } }), env);
+  };
+
+  it('saves the config for an admin of the org', async () => {
+    fetchStub.resolves(new Response('{"version":1,"users":[{"email":"test@example.com","roles":["admin"]}]}'));
+    const resp = await save('/config/org/');
+    assert.strictEqual(resp.status, 201);
+    assert(env.DA_CONFIG.put.calledOnce);
+    assert.strictEqual(env.DA_CONFIG.put.firstCall.args[0], 'org');
+    const [url, { method, headers }] = fetchStub.firstCall.args;
+    assert.strictEqual(url, 'https://api.example.com/org/config.json');
+    assert.strictEqual(method, 'GET');
+    assert.strictEqual(headers.get('authorization'), 'Bearer caller');
+  });
+
+  it('requires more than read access to the AEM org config', async () => {
+    fetchStub.resolves(new Response('{"version":1,"title":"Org"}'));
+    const resp = await save('/config/org/');
+    assert.strictEqual(resp.status, 403);
+    assert.strictEqual(resp.headers.get('x-da-actions'), '/=read');
+    assert(env.DA_CONFIG.put.notCalled);
+  });
+
+  [
+    ['/config/org', 'POST'],
+    ['/config/org', 'PUT'],
+    ['/config/org/', 'POST'],
+    ['/config/org//', 'POST'],
+    ['/config/ORG/', 'POST'],
+    ['/api/config/org/', 'POST'],
+    ['/configs/org/', 'POST'],
+  ].forEach(([path, method]) => {
+    it(`requires an admin of the org for ${method} ${path}`, async () => {
+      const resp = await save(path, method);
+      assert.strictEqual(resp.status, 403);
+      assert.strictEqual(fetchStub.firstCall.args[0], 'https://api.example.com/org/config.json');
+      assert(env.DA_CONFIG.put.notCalled);
+    });
+  });
+
+  it('saves the config of an org that has no AEM config', async () => {
+    fetchStub.resolves(new Response(null, { status: 404 }));
+    const resp = await save('/config/org/');
+    assert.strictEqual(resp.status, 201);
+    assert(env.DA_CONFIG.put.calledOnce);
+  });
+
+  it('looks up the org name as it is stored', async () => {
+    const resp = await save('/config/a%2f..%2forg');
+    assert.strictEqual(resp.status, 403);
+    assert.strictEqual(fetchStub.firstCall.args[0], 'https://api.example.com/a%252f..%252forg/config.json');
+  });
+
+  it('does not look up admins without an org', async () => {
+    await save('/config');
+    assert(fetchStub.notCalled);
+  });
+
+  [201, 202, 204, 206, 400, 401, 429, 500, 503].forEach((status) => {
+    it(`asks to retry when the admin lookup returns ${status}`, async () => {
+      fetchStub.resolves(new Response(status === 204 ? null : '{"users":[]}', { status }));
+      const resp = await save('/config/org/');
+      assert.strictEqual(resp.status, 503);
+      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins.');
+      assert(env.DA_CONFIG.put.notCalled);
+    });
+  });
+
+  ['', '<html></html>', 'null'].forEach((body) => {
+    it(`asks to retry when the admin lookup returns "${body}"`, async () => {
+      fetchStub.resolves(new Response(body));
+      const resp = await save('/config/org/');
+      assert.strictEqual(resp.status, 503);
+      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins.');
+      assert(env.DA_CONFIG.put.notCalled);
+    });
+  });
+
+  it('asks to retry when the admin lookup does not respond', async () => {
+    fetchStub.rejects(new DOMException('Timed out', 'TimeoutError'));
+    const resp = await save('/config/org/');
+    assert.strictEqual(resp.status, 503);
+    assert(env.DA_CONFIG.put.notCalled);
+  });
+
+  it('does not look up admins for several tokens', async () => {
+    users = [{ email: 'test@example.com' }, { email: 'other@example.com' }];
+    const resp = await save('/config/org/', 'POST', 'Bearer caller, Bearer other');
+    assert.strictEqual(resp.status, 503);
+    assert(fetchStub.notCalled);
+    assert(env.DA_CONFIG.put.notCalled);
+  });
+
+  [
+    { email: 'ops@example.com', orgs: [{ orgIdent: 'OpsOrg' }] },
+    { email: 'Bot@example.com' },
+  ].forEach((user) => {
+    it(`saves the config for DA ops user ${user.email} without a lookup`, async () => {
+      users = [user];
+      env.DA_OPS_IMS_ORG = 'first , OPSORG';
+      env.DA_OPS_IMS_BOT_EMAIL = 'bot@example.com';
+      const resp = await save('/config/org/');
+      assert.strictEqual(resp.status, 201);
+      assert(fetchStub.notCalled);
+    });
+  });
+
+  it('matches DA ops users by their full email', async () => {
+    users = [{ email: 'robot@example.com' }];
+    env.DA_OPS_IMS_BOT_EMAIL = 'bot@example.com';
+    assert.strictEqual((await save('/config/org/')).status, 403);
+    assert(env.DA_CONFIG.put.notCalled);
+  });
+
+  it('requires every caller to be a DA ops user', async () => {
+    users = [{ email: 'bot@example.com' }, { email: 'test@example.com' }];
+    env.DA_OPS_IMS_BOT_EMAIL = 'bot@example.com';
+    const resp = await save('/config/org/', 'POST', 'Bearer bot, Bearer caller');
+    assert.strictEqual(resp.status, 503);
+    assert(env.DA_CONFIG.put.notCalled);
+  });
+
+  it('saves a site config without a lookup', async () => {
+    const resp = await save('/config/org/site/');
+    assert.strictEqual(resp.status, 201);
+    assert.strictEqual(env.DA_CONFIG.put.firstCall.args[0], 'org/site');
+    assert(fetchStub.notCalled);
+  });
+
+  it('reads the org config without a lookup', async () => {
+    env.DA_CONFIG.get.withArgs('org').resolves('{"data":[]}');
+    const resp = await hnd.fetch(new Request('https://admin.da.live/config/org/'), env);
+    assert.strictEqual(resp.status, 200);
+    assert(fetchStub.notCalled);
+  });
+
+  it('uses the permissions sheet without a lookup if there is one', async () => {
+    env.DA_CONFIG.get.resolves({
+      permissions: { data: [{ path: 'CONFIG', groups: 'test@example.com', actions: 'write' }] },
+    });
+    assert.strictEqual((await save('/config/org/')).status, 201);
+    users = [{ email: 'other@example.com' }];
+    assert.strictEqual((await save('/config/org/')).status, 403);
+    assert(env.DA_CONFIG.put.calledOnce);
+    assert(fetchStub.notCalled);
+  });
+});
+
 describe('.da-versions storage guard', () => {
   const legacyEnv = { DA_SITE_BACKENDS: { get: async () => 'da' } };
 
