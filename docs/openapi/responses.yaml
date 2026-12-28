@@ -142,4 +142,4 @@ version-list:
     X-Error:
       $ref: "./headers.yaml#/xError"
 '503':
-  description: The admins of the org could not be looked up in AEM. Try again later.
+  description: The admins of the org could not be looked up in AEM.

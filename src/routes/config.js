@@ -37,8 +37,9 @@ async function checkOrgAdmin({ req, env, daCtx }) {
   const resp = await requestHlx6(req, env, `${encodeURIComponent(daCtx.org)}/config.json`, { method: 'GET' });
   // An org without an AEM config has no admins to check against.
   if (resp.status === 404) return null;
-  if (resp.ok && (await resp.json()).users) return null;
-  if (resp.ok || resp.status === 403) {
+  const config = resp.status === 200 ? await resp.json().catch(() => null) : null;
+  if (config?.users) return null;
+  if (config || resp.status === 403) {
     daCtx.aclCtx.actionSet.delete('write');
     return { status: 403 };
   }
@@ -51,7 +52,7 @@ export async function postConfig({ req, env, daCtx }) {
   }
 
   // Without a permissions sheet, the org config is managed by the org's AEM admins.
-  if (!daCtx.key && daCtx.aclCtx.pathLookup.size === 0
+  if (daCtx.org && !daCtx.key && daCtx.aclCtx.pathLookup.size === 0
     && !daCtx.users.every((user) => isDaOps(env, user))) {
     const error = await checkOrgAdmin({ req, env, daCtx });
     if (error) return error;
