@@ -537,7 +537,7 @@ describe('Org config writes without a permissions sheet', () => {
       fetchStub.resolves(new Response(status === 204 ? null : '{"users":[]}', { status }));
       const resp = await save('/config/org/');
       assert.strictEqual(resp.status, 503);
-      assert.strictEqual(resp.headers.get('x-error'), `Could not look up the org admins (${status}).`);
+      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins.');
       assert(env.DA_CONFIG.put.notCalled);
     });
   });
@@ -547,7 +547,7 @@ describe('Org config writes without a permissions sheet', () => {
       fetchStub.resolves(new Response(body));
       const resp = await save('/config/org/');
       assert.strictEqual(resp.status, 503);
-      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins (200).');
+      assert.strictEqual(resp.headers.get('x-error'), 'Could not look up the org admins.');
       assert(env.DA_CONFIG.put.notCalled);
     });
   });

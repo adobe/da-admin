@@ -28,22 +28,20 @@ export function hasConfigPermission(daCtx, action) {
 }
 
 /**
- * Checks in AEM whether the caller administers the org. The API returns the org's users only to
- * the roles that can change its AEM config (admin and config_admin).
+ * Asks AEM whether the caller can save the config of an org without a permissions sheet. The API
+ * returns the org's users only to the roles that can change its AEM config (admin, config_admin).
  * @param {{req: Request, env: Env, daCtx: DaCtx}} options Org config request and context.
- * @returns {Promise<{status: number, error?: string}|null>} Error response, or null if allowed.
+ * @returns {Promise<boolean>} Whether the caller can save the org config.
+ * @throws {Error} If the lookup fails.
  */
-async function checkOrgAdmin({ req, env, daCtx }) {
+async function canSaveOrgConfig({ req, env, daCtx }) {
   const resp = await requestHlx6(req, env, `${encodeURIComponent(daCtx.org)}/config.json`, { method: 'GET' });
+  if (resp.status === 403) return false;
   // An org without an AEM config has no admins to check against.
-  if (resp.status === 404) return null;
-  const config = resp.status === 200 ? await resp.json().catch(() => null) : null;
-  if (config?.users) return null;
-  if (config || resp.status === 403) {
-    daCtx.aclCtx.actionSet.delete('write');
-    return { status: 403 };
-  }
-  return { status: 503, error: `Could not look up the org admins (${resp.status}).` };
+  if (resp.status === 404) return true;
+  if (resp.status !== 200) throw new Error(`Unexpected status ${resp.status}`);
+  const { users } = await resp.json();
+  return !!users;
 }
 
 export async function postConfig({ req, env, daCtx }) {
@@ -54,8 +52,15 @@ export async function postConfig({ req, env, daCtx }) {
   // Without a permissions sheet, the org config is managed by the org's AEM admins.
   if (daCtx.org && !daCtx.key && daCtx.aclCtx.pathLookup.size === 0
     && !daCtx.users.every((user) => isDaOps(env, user))) {
-    const error = await checkOrgAdmin({ req, env, daCtx });
-    if (error) return error;
+    try {
+      if (!await canSaveOrgConfig({ req, env, daCtx })) {
+        daCtx.aclCtx.actionSet.delete('write');
+        return { status: 403 };
+      }
+    } catch (e) {
+      console.error('Org admin lookup failed', daCtx.org, e.message);
+      return { status: 503, error: 'Could not look up the org admins.' };
+    }
   }
 
   return putKv(req, env, daCtx);
